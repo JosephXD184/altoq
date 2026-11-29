@@ -1,5 +1,5 @@
 // ALTOQ · login con Google (Firebase), cuotas en tiempo real (The Odds API) y detector de valor (EV+).
-import { modelFor, pendingReason, summaryFor, logPrediction, preLogged, settleResults, registryStats } from './model.js?v=36';
+import { modelFor, pendingReason, summaryFor, logPrediction, preLogged, settleResults, registryStats } from './model.js?v=37';
 const CFG = window.RUSHTOP_CONFIG || {};
 const TZ = 'America/Lima';
 const $ = (s) => document.querySelector(s);
@@ -817,7 +817,7 @@ function gameLegLive(it) {
   else if (it.mk === 'totals') ok = ou(hs + as);
   else if (it.mk === 'spreads') ok = sel === 'home' ? hs + it.point > as : as + it.point > hs;
   else if (it.mk === 'btts') ok = (hs > 0 && as > 0) === (sel === 'yes');
-  else if (it.mk === 'teamtotals') { const v = it.team === 'home' ? hs : as; ok = ou(v); extra = `${v} gol${v === 1 ? '' : 'es'} de ${(it.team === 'home' ? H : A)?.team?.abbreviation || ''}`; }
+  else if (it.mk === 'teamtotals') { const v = it.team === 'home' ? hs : as; ok = ou(v); extra = `${v} ${it.path?.startsWith('soccer') ? (v === 1 ? 'gol' : 'goles') : 'pts'} de ${(it.team === 'home' ? H : A)?.team?.abbreviation || ''}`; }
   else if (it.mk === 'ht1x2' || it.mk === 'httotals' || it.mk === 'htteam') {
     const h1 = +H?.linescores?.[0]?.displayValue || 0, a1 = +A?.linescores?.[0]?.displayValue || 0;
     ok = it.mk === 'htteam' ? ou(it.team === 'home' ? h1 : a1) : it.mk === 'httotals' ? ou(h1 + a1) : sel === 'draw' ? h1 === a1 : sel === 'home' ? h1 > a1 : a1 > h1;
@@ -1290,7 +1290,7 @@ function partidoTab(a, ai, liveEv) {
   const sum = need('sum', ev.id, `${espnBase(ev.path)}/summary?event=${ev.id}`);
   if (isGuest()) return ganadorSection(a, ai) + live + lockCard('El porqué del %, todas las salidas del modelo, historial, bajas, detalles y otros mercados');
   if (ev.path.startsWith('soccer')) return ganadorSection(a, ai) + live + (liveEv ? momentumCard(liveEv) : '') + booksCard(ev) + historySection(ev) + detailsSection(ev) + soccerBajasSection(ev, sum) + soccerMarketsSection(a);
-  return ganadorSection(a, ai) + live + (liveEv ? courtCard(liveEv) : '') + booksCard(ev) + historySection(ev) + injuriesSection(ev, sum) + detailsSection(ev) + marketsSection(a, ai);
+  return ganadorSection(a, ai) + live + (liveEv ? courtCard(liveEv) : '') + usMarketsCard(a) + booksCard(ev) + historySection(ev) + injuriesSection(ev, sum) + detailsSection(ev);
 }
 
 // Ganador: probabilidad del MODELO frente a lo que dice la cuota de la casa
@@ -1564,6 +1564,29 @@ function marketsSection(a, ai) {
   return `<div class="sec"><h4>OTROS MERCADOS</h4><span class="mut tiny">${esc(ev.provider || '')}</span></div><div class="mks">${cells.join('')}${tt}</div>`;
 }
 
+// NBA/NFL: hándicap, total y puntos de cada equipo con línea ajustable (como los goles del fútbol)
+function usMarketsCard(a) {
+  const ev = a.ev, pr = ev.pred, L = ev.lines || {}, M = mstate();
+  if (!pr || pr.margin == null) return `<div class="card"><h4>HÁNDICAP Y PUNTOS</h4><p class="mut tiny">${S.modelStatus ? 'Calculando el modelo…' : 'Modelo no disponible para este partido.'}</p></div>`;
+  const ab = (s) => (s === 'home' ? ev.home_abbr : ev.away_abbr), [s1, s2] = ord(ev, 'away', 'home');
+  const tot = pr.total, exp = { home: (tot + pr.margin) / 2, away: (tot - pr.margin) / 2 };
+  M.usp ??= L.spreadHome ?? (pr.fairSpread != null ? pr.fairSpread : -(Math.round(pr.margin) + 0.5));
+  M.ust ??= L.total ?? (pr.fairTotal ?? Math.floor(tot) + 0.5);
+  const sp = M.usp, fav = pr.margin >= 0 ? 'home' : 'away';
+  const spRows = [s1, s2].map((s) => { const pt = s === 'home' ? sp : -sp; return mrow(gItem(ev, 'spreads', s, pt), `${ab(s)} ${signed(pt)}`); }).join('');
+  const team = (s) => {
+    const key = 'utt_' + s; M[key] ??= Math.floor(exp[s]) + 0.5;
+    return `<div class="strow"><div class="sthead"><b>Puntos de ${esc(ab(s))}</b><span class="mut tiny">esperados ${num1(exp[s])}</span>${stepper(key, M[key], null, 1)}</div>
+      ${mrow(gItem(ev, 'teamtotals', 'over', M[key], '', s), 'Más de ' + fmtL(M[key]))}${mrow(gItem(ev, 'teamtotals', 'under', M[key], '', s), 'Menos de ' + fmtL(M[key]))}</div>`;
+  };
+  return `<div class="card"><h4>HÁNDICAP Y PUNTOS</h4>
+    <div class="cbig">${[s1, s2].map((s) => `<div><span class="mut">${esc(ab(s))}</span><b>${num1(exp[s])}</b></div>`).join(`<div><span class="mut">Total</span><b class="acc">${num1(tot)}</b></div>`)}</div>
+    <div class="strow"><div class="sthead"><b>Hándicap</b><span class="mut tiny">${esc(ab(fav))} gana por ${num1(Math.abs(pr.margin))} esperado</span>${stepper('usp', M.usp, `${ab('home')} ${signed(sp)}`, 1)}</div>${spRows}</div>
+    <div class="strow"><div class="sthead"><b>Total del partido</b><span class="mut tiny">puntos esperados ${num1(tot)}</span>${stepper('ust', M.ust, null, 1)}</div>
+      ${mrow(gItem(ev, 'totals', 'over', M.ust), 'Más de ' + fmtL(M.ust))}${mrow(gItem(ev, 'totals', 'under', M.ust), 'Menos de ' + fmtL(M.ust))}</div>
+    ${[s1, s2].map(team).join('')}
+    <p class="mut tiny">Probabilidades del modelo (distribución normal alrededor de los puntos esperados). "Casa" solo aparece si la línea coincide con la de ${esc(ev.provider || 'la casa')}. Mueve cada línea con − / +.</p></div>`;
+}
 // ----- Jugadores (NBA): mercados, proyección del partido y línea ajustable -----
 const glogUrl = (path, id) => `https://site.web.api.espn.com/apis/common/v3/sports/${path}/athletes/${id}/gamelog`;
 const STATS = {
@@ -2601,7 +2624,13 @@ function gameProb(ev, mk, sel, point, sname, team) {
   }
   const sd = pr.sd || 13;
   if (mk === 'spreads' && pr.margin != null) return sel === 'home' ? 1 - normCdf((-point - pr.margin) / sd) : normCdf((point - pr.margin) / sd);
-  if (mk === 'totals' && pr.pOver != null && point === ev.lines?.total) return sel === 'over' ? pr.pOver : 1 - pr.pOver;
+  // total y puntos de un equipo con cualquier línea: Normal alrededor de lo esperado
+  const tsd = pr.totalSD || sd;
+  if (mk === 'totals' && pr.total != null) { const o = 1 - normCdf((point - pr.total) / tsd); return sel === 'over' ? o : 1 - o; }
+  if (mk === 'teamtotals' && pr.total != null && pr.margin != null) {
+    const mu = (pr.total + (team === 'home' ? pr.margin : -pr.margin)) / 2, s2 = Math.sqrt(tsd * tsd + sd * sd) / 2;
+    const o = 1 - normCdf((point - mu) / s2); return sel === 'over' ? o : 1 - o;
+  }
   return null;
 }
 function bookPrice(ev, mk, sel, point) {
@@ -2620,7 +2649,7 @@ function legLabel(ev, mk, sel, point, sname, team) {
   if (mk === 'btts') return `Ambos marcan: ${sel === 'yes' ? 'Sí' : 'No'}`;
   if (mk === 'ht1x2') return `1.er tiempo: ${tm(sel)}`;
   if (mk === 'httotals') return `1.er tiempo: ${ou} de ${fmtL(point)} goles`;
-  if (mk === 'teamtotals') return `${ou} de ${fmtL(point)} goles de ${ab(team)}`;
+  if (mk === 'teamtotals') return `${ou} de ${fmtL(point)} ${soc ? 'goles' : 'puntos'} de ${ab(team)}`;
   if (mk === 'htteam') return `1.er tiempo: ${ou} de ${fmtL(point)} goles de ${ab(team)}`;
   if (mk === 'stat') return `${ou} de ${fmtL(point)} ${TSTAT[sname].short}${team !== 'all' ? ' de ' + ab(team) : ' (total)'}`;
   return '';
@@ -3320,7 +3349,7 @@ document.addEventListener('click', (e) => {
   if (t.dataset.gadd) { e.stopPropagation(); return addGameLeg(t.dataset.gadd); }
   if (t.dataset.mstep) {
     const [k, d] = t.dataset.mstep.split('|'), M = mstate(), q = k === 'ah' ? 4 : 2;
-    const min = k === 'ah' ? -10 : 0.5;
+    const min = k === 'ah' ? -10 : k === 'usp' ? -60 : 0.5;
     M[k] = Math.max(min, Math.round(((M[k] ?? 0) + parseFloat(d)) * q) / q);
     return render();
   }
