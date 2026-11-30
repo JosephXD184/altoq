@@ -1,5 +1,5 @@
 // ALTOQ · login con Google (Firebase), cuotas en tiempo real (The Odds API) y detector de valor (EV+).
-import { modelFor, pendingReason, summaryFor, logPrediction, preLogged, settleResults, registryStats, simQuarters, RACE_Q } from './model.js?v=38';
+import { modelFor, pendingReason, summaryFor, logPrediction, preLogged, settleResults, registryStats, simQuarters, RACE_Q } from './model.js?v=39';
 const CFG = window.RUSHTOP_CONFIG || {};
 const TZ = 'America/Lima';
 const $ = (s) => document.querySelector(s);
@@ -364,7 +364,7 @@ function toggleSlip(a, m, o) {
     const soccer = a.ev.path?.startsWith('soccer');
     void soccer;
     // Sin importe por defecto: lo pones tú al registrar la apuesta
-    s.push({ id, game: matchName(a.ev, true), time: a.ev.commence_time, market: MKT[m.market], pick: o.label, price: o.best.price, book: o.best.book, pModel,
+    s.push({ id, game: matchName(a.ev, true), time: a.ev.commence_time, market: MKT[m.market] + (m.market === 'h2h' && isKO(a.ev) ? ' (90 min)' : ''), pick: o.label, price: o.best.price, book: o.best.book, pModel,
       path: a.ev.path, eventId: a.ev.id, mk: m.market, oname: o.name, point: o.point, homeName: a.ev.home_team });
   }
   setSlip(s); render();
@@ -646,7 +646,7 @@ function featCard(a) {
   return `<div class="card feat">
     <div class="fhead">${logoImg(ev.league_logo, 'lglogo')}<b>${esc(LG_META[ev.sport_key]?.[0] || '')}</b>${ev.stage === 'final' ? '<span class="chip okc">Final</span>' : ''}</div>
     <div class="fmain" data-open="${esc(ev.id)}">${ord(ev, big('away'), big('home')).join(mid)}</div>
-    <div class="fbox"><div class="fwh"><b>¿Quién gana?</b><span class="mut tiny">${esc(p?.src || 'Modelo calculándose…')}</span></div>
+    <div class="fbox"><div class="fwh"><b>¿Quién gana?${isKO(ev) ? ' (90 min)' : ''}</b><span class="mut tiny">${esc(p?.src || 'Modelo calculándose…')}</span></div>
       <div class="fpills" style="--n:${opts.length}">${opts.map(pill).join('')}</div></div>
     <div class="fbox"><div class="fwh"><b>Cuotas ${soc ? '1X2' : 'ganador'}</b>${ev.state === 'in' ? '<span class="livec tiny">En vivo</span>' : ''}<span class="mut tiny">${hasOdds ? esc(ev.provider || 'Casa') : 'la casa aún no publica'}</span></div>
       <div class="frow" style="--n:${opts.length}">${opts.map((s) => `<div class="fodd"><i>${oddLab(s)}</i><b>${price(s) ? fmtOdd(price(s)) : '–'}</b></div>`).join('')}</div>
@@ -830,11 +830,15 @@ function gameLegLive(it) {
   let hs = +H?.score || 0, as = +A?.score || 0;
   const ls90 = (c) => (c?.linescores || []).map((l) => +l.displayValue || 0);
   // Fútbol con prórroga: los mercados de partido se cierran a los 90 minutos
-  if (it.path.startsWith('soccer') && it.mk !== 'stat' && Math.max(ls90(H).length, ls90(A).length) > 2) { hs = ls90(H)[0] + ls90(H)[1]; as = ls90(A)[0] + ls90(A)[1]; if (state === 'in') state = 'post'; }
+  if (it.path.startsWith('soccer') && !['stat', 'adv', 'advm'].includes(it.mk) && Math.max(ls90(H).length, ls90(A).length) > 2) { hs = ls90(H)[0] + ls90(H)[1]; as = ls90(A)[0] + ls90(A)[1]; if (state === 'in') state = 'post'; }
   const sel = it.sel || (it.oname === 'Draw' ? 'draw' : it.oname === it.homeName ? 'home' : it.mk === 'totals' ? (it.oname === 'Over' ? 'over' : 'under') : 'away');
   const ou = (v) => (sel === 'over' ? v > it.point : v < it.point);
   let ok = null, extra = '', push = false;
-  if (Q_MK.includes(it.mk)) { const r = quarterLeg(it, sum, H, A, state); ok = r.ok; extra = r.extra; state = r.state; push = !!r.push; }
+  if (it.mk === 'adv' || it.mk === 'advm') {
+    const w = advWinner(it, sum), me = String((sel === 'home' ? H : A)?.team?.id || '');
+    ok = w ? w.id === me && (it.mk === 'adv' || w.how === it.sname) : sel === 'home' ? hs > as : as > hs;
+    if (w) { state = 'post'; extra = `Pasó ${((w.id === String(H?.team?.id) ? H : A)?.team?.abbreviation) || ''} ${ADV_M[w.how]}`; } else if (state === 'post') { state = 'in'; extra = 'Falta la vuelta'; }
+  } else if (Q_MK.includes(it.mk)) { const r = quarterLeg(it, sum, H, A, state); ok = r.ok; extra = r.extra; state = r.state; push = !!r.push; }
   else if (it.mk === 'h2h') ok = sel === 'draw' ? hs === as : sel === 'home' ? hs > as : as > hs;
   else if (it.mk === 'totals') { ok = ou(hs + as); push = hs + as === it.point; }
   else if (it.mk === 'spreads') { ok = sel === 'home' ? hs + it.point > as : as + it.point > hs; push = sel === 'home' ? hs + it.point === as : as + it.point === hs; }
@@ -1323,6 +1327,73 @@ function partidoTab(a, ai, liveEv) {
   return ganadorSection(a, ai) + live + (liveEv ? courtCard(liveEv) : '') + usMarketsCard(a) + booksCard(ev) + historySection(ev) + injuriesSection(ev, sum) + detailsSection(ev);
 }
 
+// ---------- Eliminación directa: "gana" es a los 90 minutos; "clasifica" incluye vuelta, prórroga y penales ----------
+const isKO = (ev) => isSoccerEv(ev) && /round|final|playoff|knockout|(first|second|third)-stage/.test(ev.stage || '') && !/group|league/.test(ev.stage || '');
+// Torneos sin prórroga (directo a penales), según lo visto en 2025 y 2026: Libertadores salvo la final, Copa de Italia salvo la final y Liga 1
+const isTitle = (ev) => ev.stage === 'final' || /playoff-finals|---final$/.test(ev.stage || '');
+const noET = (ev) => /per\.1/.test(ev.path) || (/conmebol|coppa_italia/.test(ev.path) && ev.stage !== 'final');
+// Goles del partido de ida, en el orden [local, visitante] de ESTE partido (solo si es la vuelta)
+function firstLeg(ev) {
+  if (ev.leg !== 2) return null;
+  if (ev.agg0) return ev.agg0;
+  if (!ev.agg) return null;
+  return ev.state === 'pre' ? ev.agg : [ev.agg[0] - (+ev.score?.[1] || 0), ev.agg[1] - (+ev.score?.[0] || 0)].map((v) => Math.max(0, v));
+}
+function advDist(ev) {
+  const pr = ev.pred; if (!pr?.dist || pr.xgHome == null || !isKO(ev)) return null;
+  const fl = firstLeg(ev); if (ev.leg === 2 && !fl) return null;
+  const poi = (l) => { const o = [Math.exp(-l)]; for (let k = 1; k < 12; k++) o.push(o[k - 1] * l / k); return o; };
+  const grid = (x, y, f) => { const X = poi(x), Y = poi(y); let s = 0; for (let i = 0; i < 12; i++) for (let j = 0; j < 12; j++) s += X[i] * Y[j] * f(i - j); return s; };
+  // en la ida falta la vuelta, con la localía al revés
+  const r = pr.why?.homeAvg && pr.why?.awayAvg ? pr.why.homeAvg / pr.why.awayAvg : 1.3;
+  const [lh, la] = ev.leg === 1 ? [pr.xgHome / r, pr.xgAway * r] : [pr.xgHome, pr.xgAway];
+  // tras el empate: 30 minutos de prórroga (si el torneo la tiene) y, si sigue igual, penales 50/50
+  const eH = noET(ev) ? 0 : grid(lh / 3, la / 3, (d) => +(d > 0)), eA = noET(ev) ? 0 : grid(lh / 3, la / 3, (d) => +(d < 0)), pk = (1 - eH - eA) / 2;
+  let rH = 0, rA = 0;
+  for (const [m, q] of Object.entries(pr.dist)) {
+    const [h, a] = m.split('-').map(Number), d = h - a + (fl ? fl[0] - fl[1] : 0);
+    rH += q * (ev.leg === 1 ? grid(lh, la, (x) => +(d + x > 0)) : +(d > 0)); rA += q * (ev.leg === 1 ? grid(lh, la, (x) => +(d + x < 0)) : +(d < 0));
+  }
+  const t = Math.max(0, 1 - rH - rA);
+  return { home: { reg: rH, et: t * eH, pen: t * pk }, away: { reg: rA, et: t * eA, pen: t * pk } };
+}
+const advProb = (ev, sel) => { const d = advDist(ev); return d ? d[sel].reg + d[sel].et + d[sel].pen : null; };
+const ADV_M = { reg: 'en tiempo regular', et: 'en tiempo extra', pen: 'en penales' };
+function advSection(ev) {
+  if (!isKO(ev) || !ev.pred) return '';
+  const p = advProb(ev, 'home');
+  if (p == null) return '';
+  const fl = firstLeg(ev), P = { home: p, away: 1 - p }, fav = p >= 0.5 ? 'home' : 'away';
+  const card = (s) => {
+    const it = gItem(ev, 'adv', s), on = inSlipSpec(it.spec);
+    return `<div class="card gcard ${s === fav ? 'fav' : ''}">${s === fav ? '<span class="badge">Favorito del modelo</span>' : ''}
+      <div class="ghead">${teamLogo(ev, s) ? `<img src="${esc(teamLogo(ev, s))}" alt="">` : ''}<b>${esc(s === 'home' ? ev.home_abbr : ev.away_abbr)}</b></div>
+      <div class="cmp"><div><span class="mut">${isTitle(ev) ? 'Campeón' : 'Clasifica'}</span><b class="${s === fav ? 'acc' : ''}">${pct1(P[s])}</b></div><div><span class="mut">Cuota justa</span><b>${fmtOdd(1 / P[s])}</b></div><div><span class="mut">Cuota mínima</span><b>${fmtOdd(1.1 / P[s])}</b></div><div><span class="mut">Gana en 90'</span><b>${pct1(s === 'home' ? ev.pred.pHome : ev.pred.pAway)}</b></div></div>
+      <div class="gfoot"><span class="tiny mut">Pon la cuota de tu casa en el boleto</span><button class="add ${on ? 'in' : ''}" data-gadd="${esc(it.spec)}">${on ? '✓ Boleto' : '+ Boleto'}</button></div></div>`;
+  };
+  const title = isTitle(ev);
+  const card2 = () => `<div class="card"><h4>${title ? 'CÓMO GANA EL TÍTULO' : 'MÉTODO DE CLASIFICACIÓN'}</h4>${ord(ev, 'away', 'home').map((s) => `<div class="strow"><div class="sthead"><b>${esc(teamName(ev, s))}</b><span class="mut tiny">${title ? 'campeón' : 'clasifica'} ${pct1(P[s])}</span></div>${Object.keys(ADV_M).filter((m) => m !== 'et' || !noET(ev)).map((m) => mrow(gItem(ev, 'advm', s, null, m), cap(ADV_M[m]))).join('')}</div>`).join('')}</div>`;
+  const how = ev.leg === 1 ? 'Partido de ida: se simula también la vuelta, con la localía al revés.' : ev.leg === 2 ? `Vuelta: en la ida quedaron ${esc(ev.home_abbr)} ${fl[0]} – ${fl[1]} ${esc(ev.away_abbr)}, y cuenta el global.` : 'Partido único.';
+  const methods = card2();
+  return `<div class="sec"><h4>${isTitle(ev) ? 'SE LLEVA EL TÍTULO' : 'CLASIFICA'}</h4><span class="mut tiny">incluye ${noET(ev) ? 'penales' : 'prórroga y penales'}</span></div>
+    <div class="gcards n2">${ord(ev, card('away'), card('home')).join('')}</div>
+    <p class="mut tiny" style="margin:6px 2px 0">${how} Si hay empate, ${noET(ev) ? 'se va directo a penales' : '30 minutos de prórroga con los mismos goles esperados y luego penales'} (penales 50/50).${ev.leg ? ' Tiempo regular = al acabar los 90 minutos de la vuelta.' : ''}</p>
+    ${methods}`;
+}
+// Quién pasó y cómo ({ id, how }). En la ida se mira el partido de vuelta
+function advWinner(it, sum, depth = 0) {
+  const comp = sum?.header?.competitions?.[0] || {}, cs = comp.competitors || [], type = comp.status?.type || {};
+  if (type.state !== 'post' || type.completed === false) return null;
+  const id = (c) => String(c.team?.id || c.id), se = (Array.isArray(comp.series) ? comp.series : []).find((x) => x.totalCompetitions === 2);
+  if (depth === 0 && se?.leg === 1) {
+    const other = (se.events || []).map((e) => String(e.id)).find((x) => x !== String(it.eventId));
+    const s2 = other && liveSum({ eventId: other, path: it.path });
+    return s2 ? advWinner(it, s2, 1) : null;
+  }
+  const how = /PEN/.test(type.name || '') || cs.some((c) => c.shootoutScore != null) ? 'pen' : /AET/.test(type.name || '') || Math.max(0, ...cs.map((c) => (c.linescores || []).length)) > 2 ? 'et' : 'reg';
+  const w = cs.find((c) => c.advance === true), sw = se && (se.competitors || []).find((c) => c.winner), win = !se && cs.find((c) => c.winner);
+  return w ? { id: id(w), how } : sw ? { id: String(sw.id), how } : win ? { id: id(win), how } : null;
+}
 // Ganador: probabilidad del MODELO frente a lo que dice la cuota de la casa
 function ganadorSection(a, ai) {
   const ev = a.ev, pr = ev.pred, mi = a.markets.findIndex((m) => m.market === 'h2h'), h2h = a.markets[mi];
@@ -1360,10 +1431,11 @@ function ganadorSection(a, ai) {
   }).join('');
   const head = pr ? `${esc(pr.model)}${pr.margin != null ? ` · ${esc(pr.margin >= 0 ? ev.home_abbr : ev.away_abbr)} por ${num1(Math.abs(pr.margin))} · ${num1(pr.homePts)}-${num1(pr.awayPts)}` : ''}${pr.xgHome != null ? ` · xG ${num1(pr.xgHome)}-${num1(pr.xgAway)}` : ''}`
     : (S.modelStatus || 'Modelo N/D');
-  return `<div class="sec"><h4>GANADOR</h4><span class="mut tiny">${head}</span></div>
+  return `<div class="sec"><h4>GANADOR${isKO(ev) ? ' · 90 MINUTOS' : ''}</h4><span class="mut tiny">${head}</span></div>
     ${verdictBox(ev)}
     <div class="gcards n${order.length}">${cards}</div>
-    <p class="mut tiny" style="margin:6px 2px 0">La probabilidad es siempre la del modelo (no se acerca a la cuota). “Casa sin margen” quita la comisión: 1/cuota normalizado. Diferencia = modelo − casa sin margen. Valor esperado = prob. modelo × cuota − 1. Una probabilidad baja sigue siendo baja aunque tenga valor.</p>
+    <p class="mut tiny" style="margin:6px 2px 0">La probabilidad es siempre la del modelo (no se acerca a la cuota). “Casa sin margen” quita la comisión: 1/cuota normalizado. Diferencia = modelo − casa sin margen. Valor esperado = prob. modelo × cuota − 1. Una probabilidad baja sigue siendo baja aunque tenga valor.${isKO(ev) ? ' <b>Eliminación directa:</b> estas tres opciones valen solo por los 90 minutos (más el tiempo añadido), sin prórroga ni penales.' : ''}</p>
+    ${advSection(ev)}
     ${isGuest() ? '' : whyBox(a) + modelBox(a)}`;
 }
 // "¿Por qué este %?": explica de dónde sale la probabilidad con los números del modelo
@@ -2700,6 +2772,8 @@ function statLambda(sm, sname, team) {
 // Probabilidad del modelo para cualquier selección de partido
 function gameProb(ev, mk, sel, point, sname, team) {
   const pr = ev.pred; if (!pr) return null;
+  if (mk === 'adv') return advProb(ev, sel);
+  if (mk === 'advm') return advDist(ev)?.[sel]?.[sname] ?? null;
   if (mk === 'h2h') return sel === 'home' ? pr.pHome : sel === 'away' ? pr.pAway : pr.pDraw;
   if (isSoccerEv(ev)) {
     const dist = pr.dist;
@@ -2749,6 +2823,8 @@ function legLabel(ev, mk, sel, point, sname, team) {
   const soc = isSoccerEv(ev), ab = (s) => (s === 'home' ? ev.home_abbr : ev.away_abbr), tm = (s) => (s === 'home' ? ev.home_team : s === 'away' ? ev.away_team : 'Empate');
   const ou = sel === 'over' ? 'Más' : 'Menos';
   if (mk === 'h2h') return tm(sel);
+  if (mk === 'adv') return `${isTitle(ev) ? 'Campeón' : 'Clasifica'}: ${tm(sel)}`;
+  if (mk === 'advm') return `${tm(sel)} ${isTitle(ev) ? 'campeón' : 'clasifica'} ${ADV_M[sname]}`;
   if (mk === 'q1x2') return `${Q_LAB[sname]}: ${sel === 'draw' ? 'empate' : 'gana ' + ab(sel)}`;
   if (mk === 'qtot') return `${Q_LAB[sname]}: ${ou} de ${fmtL(point)} puntos${team === 'all' ? '' : ' de ' + ab(team)}`;
   if (mk === 'race') return `${Q_LAB[sname]}: ${sel === 'none' ? 'ninguno llega a' : ab(sel) + ' llega primero a'} ${point}`;
@@ -2762,8 +2838,8 @@ function legLabel(ev, mk, sel, point, sname, team) {
   if (mk === 'stat') return `${ou} de ${fmtL(point)} ${TSTAT[sname].short}${team !== 'all' ? ' de ' + ab(team) : ' (total)'}`;
   return '';
 }
-const MK_NAME = { h2h: 'Ganador', spreads: 'Hándicap', totals: 'Total', btts: 'Ambos marcan', ht1x2: '1.er tiempo', httotals: 'Goles 1.er tiempo', teamtotals: 'Goles de un equipo', htteam: 'Goles de un equipo 1.er tiempo', stat: 'Estadísticas', q1x2: 'Ganador del cuarto', qtot: 'Puntos del cuarto', race: 'Carrera a X puntos' };
-const mkName = (ev, mk) => (mk === 'teamtotals' && !isSoccerEv(ev) ? 'Puntos de un equipo' : MK_NAME[mk]);
+const MK_NAME = { h2h: 'Ganador', spreads: 'Hándicap', totals: 'Total', btts: 'Ambos marcan', ht1x2: '1.er tiempo', httotals: 'Goles 1.er tiempo', teamtotals: 'Goles de un equipo', htteam: 'Goles de un equipo 1.er tiempo', stat: 'Estadísticas', q1x2: 'Ganador del cuarto', qtot: 'Puntos del cuarto', race: 'Carrera a X puntos', adv: 'Clasifica (con prórroga y penales)', advm: 'Método de clasificación' };
+const mkName = (ev, mk) => (mk === 'h2h' && isKO(ev) ? 'Ganador (90 min)' : mk === 'teamtotals' && !isSoccerEv(ev) ? 'Puntos de un equipo' : MK_NAME[mk]);
 const gSpec = (ev, mk, sel, point = '', sname = '', team = '') => [ev.id, mk, sel, point, sname, team].join('~');
 const gId = (spec) => 'g|' + spec;
 function specParts(spec) {
@@ -2803,6 +2879,7 @@ function gameMarketList(a) {
     if (t !== 1.5) it.push(gItem(ev, 'totals', 'over', 1.5));
     if (t !== 3.5) it.push(gItem(ev, 'totals', 'under', 3.5));
     it.push(gItem(ev, 'btts', 'yes'), gItem(ev, 'btts', 'no'));
+    if (isKO(ev) && advProb(ev, 'home') != null) it.push(gItem(ev, 'adv', 'home'), gItem(ev, 'adv', 'away'));
   } else {
     if (L.spreadHome != null) it.push(gItem(ev, 'spreads', s1, s1 === 'home' ? L.spreadHome : -L.spreadHome), gItem(ev, 'spreads', s2, s2 === 'home' ? L.spreadHome : -L.spreadHome));
     if (L.total != null) it.push(gItem(ev, 'totals', 'over', L.total), gItem(ev, 'totals', 'under', L.total));
@@ -3031,7 +3108,7 @@ function momentumCard(ev) {
   }).join('');
   // Pago anticipado (fútbol): la primera vez que un equipo saca 2 goles de ventaja
   const sc = { home: 0, away: 0 }, paF = {};
-  for (const k of (sum.keyEvents || []).filter((k) => k.scoringPlay && !k.shootout)) {
+  for (const k of (sum.keyEvents || []).filter((k) => k.scoringPlay && !k.shootout && (parseInt(k.clock?.displayValue) || 0) <= 90)) {
     let s = String(k.team?.id) === String(ev.home_id) ? 'home' : String(k.team?.id) === String(ev.away_id) ? 'away' : null; if (!s) continue;
     sc[s]++;
     const o = s === 'home' ? 'away' : 'home';
@@ -3593,6 +3670,10 @@ async function fetchEspn() {
       // predicción de antes del partido: si la última vez seguía sin empezar, esa es la de antes
       prePred: ((o) => o?.prePred || (o?.state === 'pre' ? o.pred : undefined))(S.events.find((x) => x.id === e.id)),
       goals: goalsOf(c),
+      // eliminatorias a dos partidos: 1 = ida, 2 = vuelta; global de ESPN y global de antes de empezar
+      leg: c.leg?.value && (c.series?.totalCompetitions ?? 2) > 1 ? c.leg.value : null,
+      agg: home.aggregateScore != null && away.aggregateScore != null ? [+home.aggregateScore, +away.aggregateScore] : null,
+      agg0: ((o) => o?.agg0 || (o?.state === 'pre' ? o.agg : null))(S.events.find((x) => x.id === e.id)),
       // parciales por cuarto (NBA/NFL): [visitante, local]
       qs: path.startsWith('soccer') ? null : [away, home].map((x) => (x.linescores || []).map((l) => +l.displayValue || 0)),
       provider: o?.provider?.name || 'DraftKings',

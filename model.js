@@ -377,7 +377,7 @@ async function predictCup(M, ev, ctx) {
   lh *= gf; la *= gf;
   // En eliminatorias los partidos son más cerrados: se acerca la proporción entre ambos (misma media geométrica)
   if (isKO(ev) && P.koFlat !== 1) { const g = Math.sqrt(lh * la), q = Math.pow(lh / la, P.koFlat / 2); lh = g * q; la = g / q; }
-  const live = ev.state === 'in' ? { minute: parseInt(ev.clock) || null, sh: +ev.score?.[1] || 0, sa: +ev.score?.[0] || 0 } : null;
+  const live = liveOf(ev);
   const s = simSoccer(lh, la, live?.minute ?? null, live?.sh, live?.sa);
   const why = { kind: 'soccer', cup: { h: { ...h, raw: h.r }, a: { ...a, raw: a.r }, media, hf, af, cupOnly, blend: cupOnly ? P.blend : 0, goals: gf, ko: isKO(ev), shrink: P.shrink, koFlat: P.koFlat }, homeAvg: media * hf, awayAvg: media * af, media, rh, ra, live, abs: ab };
   const src = (x, ab) => (x.self ? `${ab}: ESPN no tiene su liga → rating con sus partidos en la copa` : `${ab} viene de ${x.slug.toUpperCase()} (fuerza ${x.S.toFixed(2)})`);
@@ -435,7 +435,7 @@ async function predictSoccer(M, ev, ctx) {
   const ab = absences(ctx);
   const lhAdj = M.homeAvg * 1.04 * rh.att * ra.def * ab.h.att * ab.a.def;
   const la = M.awayAvg * 1.04 * ra.att * rh.def * ab.a.att * ab.h.def;
-  const live = ev.state === 'in' ? { minute: parseInt(ev.clock) || null, sh: +ev.score?.[1] || 0, sa: +ev.score?.[0] || 0 } : null;
+  const live = liveOf(ev);
   const s = simSoccer(lhAdj, la, live?.minute ?? null, live?.sh, live?.sa);
   const why = { kind: 'soccer', homeAvg: M.homeAvg, awayAvg: M.awayAvg, media: M.media, rh, ra, live, abs: ab };
   return soccerFinish(ev, ctx, s, lhAdj, la, why, ab.notes(ev), M.nGames);
@@ -475,7 +475,13 @@ function soccerFinish(ev, ctx, s, lhAdj, la, why, notes, nGames) {
   return out;
 }
 
-const liveOf = (ev) => (ev.state === 'in' ? { minute: parseInt(ev.clock) || null, sh: +ev.score?.[1] || 0, sa: +ev.score?.[0] || 0 } : null);
+// Marcador y minuto actuales. En la prórroga, el 1X2 ya está decidido con los goles de los 90 minutos
+const liveOf = (ev) => {
+  if (ev.state !== 'in') return null;
+  const minute = parseInt(ev.clock) || null; let sh = +ev.score?.[1] || 0, sa = +ev.score?.[0] || 0;
+  if (minute > 90 && ev.goals?.length) { const n = (id) => ev.goals.filter((g) => !g.so && g.team === String(id) && (parseInt(g.min) || 0) <= 90).length; sh = n(ev.home_id); sa = n(ev.away_id); }
+  return { minute, sh, sa };
+};
 // ---------- Copas nacionales (Copa del Rey, DFB-Pokal, Coppa Italia): el mismo modelo para las tres ----------
 // Calibrado con los 318 partidos de 2025-26 y 2026-27 con algún equipo de 1.ª o 2.ª (log-loss 1,025 → 0,815; resultado a los 90').
 // Fuerza por división frente a la primera: 2.ª 0,65 · 3.ª o menos 0,35 en las primeras rondas y 0,55 después
@@ -511,7 +517,7 @@ async function fitPeru(path) {
     if (seen.has(e.id)) continue; seen.add(e.id);
     const c = e.competitions[0], h = c.competitors.find((x) => x.homeAway === 'home'), a = c.competitors.find((x) => x.homeAway === 'away');
     const g = { id: e.id, date: new Date(e.date).getTime(), home: String(h.team.id), away: String(a.team.id), hp: +h.score, ap: +a.score, stage: e.season?.slug || '', hn: h.team.shortDisplayName || h.team.displayName, an: a.team.shortDisplayName || a.team.displayName };
-    if (e.status.type.state === 'post') { if (/FULL_TIME|FINAL/.test(e.status.type.name)) games.push(g); } // sin aplazados
+    if (e.status.type.state === 'post') { if (/FULL_TIME|FINAL_PEN/.test(e.status.type.name)) games.push(g); } // sin aplazados
     else if (/semifinal/.test(g.stage)) pend.push({ ...g, aggH: +(h.aggregateScore ?? 0) || 0, aggA: +(a.aggregateScore ?? 0) || 0, leg: c.leg?.value || 1 });
   }
   games.sort((x, z) => x.date - z.date); pend.sort((x, z) => z.leg - x.leg);
