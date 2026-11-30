@@ -1,5 +1,5 @@
 // ALTOQ · login con Google (Firebase), cuotas en tiempo real (The Odds API) y detector de valor (EV+).
-import { modelFor, pendingReason, summaryFor, logPrediction, preLogged, settleResults, registryStats, simQuarters, RACE_Q } from './model.js?v=41';
+import { modelFor, pendingReason, summaryFor, logPrediction, preLogged, settleResults, registryStats, simQuarters, RACE_Q } from './model.js?v=42';
 const CFG = window.RUSHTOP_CONFIG || {};
 const TZ = 'America/Lima';
 const $ = (s) => document.querySelector(s);
@@ -2464,7 +2464,7 @@ function soccerBajasSection(ev, sum) {
     return `<div><div class="ihead"><b>${esc(abbr)}</b>${miss?.[side]?.length ? `<span class="mut tiny">${miss[side].length} baja${miss[side].length === 1 ? '' : 's'}</span>` : ''}</div>${rows.join('') || `<p class="mut tiny">${empty}</p>`}</div>`;
   };
   return `<div class="card"><div class="ihead"><h4>BAJAS, LESIONES Y SANCIONES</h4></div><div class="icols">${ord(ev, teamBlock('away'), teamBlock('home')).join('')}</div>
-    <p class="mut tiny">Bajas de ${CFG.bajasData ? 'API-Football' : 'Sofascore (fuente no oficial)'}, actualizadas cada ${CFG.bajasData ? '2 h' : '30 min'}${miss?.confirmed ? ' · alineaciones confirmadas' : ''}. El modelo resta a cada equipo según lo titular que es el jugador y sus goles y asistencias. Las sanciones por tarjetas también salen del historial de cada jugador.</p></div>`;
+    <p class="mut tiny">Bajas de ${CFG.bajasData ? 'API-Football' : 'Sofascore (fuente no oficial)'}, actualizadas ${CFG.bajasData ? 'varias veces al día' : 'cada 30 min'}${miss?.confirmed ? ' · alineaciones confirmadas' : ''}. El modelo resta a cada equipo según lo titular que es el jugador y sus goles y asistencias. Las sanciones por tarjetas también salen del historial de cada jugador.</p></div>`;
 }
 // ----- Boleto: seguimiento en vivo de apuestas de jugador -----
 // Estado del partido y la estadística actual del jugador desde el resumen en vivo de ESPN
