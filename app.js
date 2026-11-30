@@ -1,5 +1,5 @@
 // ALTOQ · login con Google (Firebase), cuotas en tiempo real (The Odds API) y detector de valor (EV+).
-import { modelFor, pendingReason, summaryFor, logPrediction, preLogged, settleResults, registryStats, simQuarters, RACE_Q } from './model.js?v=39';
+import { modelFor, pendingReason, summaryFor, logPrediction, preLogged, settleResults, registryStats, simQuarters, RACE_Q } from './model.js?v=40';
 const CFG = window.RUSHTOP_CONFIG || {};
 const TZ = 'America/Lima';
 const $ = (s) => document.querySelector(s);
@@ -1191,7 +1191,7 @@ function teamGames(path, teamId) {
     const me = c.competitors.find((x) => x.id === String(teamId) || x.team?.id === String(teamId));
     const op = c.competitors.find((x) => x !== me);
     const pf = scoreVal(me?.score), pa = scoreVal(op?.score);
-    return { id: e.id, date: e.date, home: me?.homeAway === 'home', opp: op?.team?.abbreviation || op?.team?.shortDisplayName || '?', oppId: op?.team?.id || op?.id, pf, pa, diff: pf - pa, win: pf > pa };
+    return { id: e.id, date: e.date, home: me?.homeAway === 'home', opp: op?.team?.abbreviation || op?.team?.shortDisplayName || '?', oppId: op?.team?.id || op?.id, pf, pa, diff: pf - pa, win: pf > pa, lg: e.league?.slug || '', isLg: e.league?.isTournament === false && !/friendly/.test(e.league?.slug || '') };
   }).filter((g) => isFinite(g.diff)).sort((a, b) => new Date(a.date) - new Date(b.date));
 }
 
@@ -1624,27 +1624,35 @@ function injuriesSection(ev, sum) {
 }
 
 function detailsSection(ev) {
-  const H = teamGames(ev.path, ev.home_id), A = teamGames(ev.path, ev.away_id);
+  // Fútbol: los partidos del equipo en TODAS las competiciones (liga, copas y Europa), sin amistosos
+  const soccer = isSoccerEv(ev), start = new Date(ev.commence_time);
+  const gamesOf = (id) => { const g = teamGames(soccer ? 'soccer/all' : ev.path, id); return g && g.filter((x) => new Date(x.date) < start && String(x.id) !== String(ev.id) && !/friendly/.test(x.lg)); };
+  const H = gamesOf(ev.home_id), A = gamesOf(ev.away_id);
   if (!H || !A) return '';
-  const start = new Date(ev.commence_time);
+  // Si ESPN no sigue la liga del equipo (p. ej. uno de tercera en la Copa), no se sabe cuándo jugó por última vez
+  const known = (g) => !soccer || g.some((x) => x.isLg && start - new Date(x.date) < 45 * 864e5);
+  const sides = [[H, ev.home_abbr], [A, ev.away_abbr]].map(([g, abbr]) => [g, abbr, known(g)]);
   const rest = (g) => { const l = g[g.length - 1]; if (!l) return null; return Math.max(0, Math.floor((new Date(start).setHours(0, 0, 0, 0) - new Date(l.date).setHours(0, 0, 0, 0)) / 864e5) - 1); };
-  const streak = (g) => { let n = 0; const last = g[g.length - 1]; if (!last) return null; for (let i = g.length - 1; i >= 0 && g[i].win === last.win; i--) n++; return { n, win: last.win }; };
-  const l10 = (g) => { const s = g.slice(-10); return { w: s.filter((x) => x.win).length, n: s.length, diff: s.reduce((t, x) => t + x.diff, 0) / (s.length || 1), pf: s.reduce((t, x) => t + x.pf, 0) / (s.length || 1), pa: s.reduce((t, x) => t + x.pa, 0) / (s.length || 1) }; };
+  const streak = (g) => { let n = 0; const last = g[g.length - 1]; if (!last) return null; for (let i = g.length - 1; i >= 0 && Math.sign(g[i].diff) === Math.sign(last.diff); i--) n++; return { n, win: last.win, draw: last.diff === 0 }; };
+  const wl = (s) => { const w = s.filter((x) => x.win).length, d = s.filter((x) => x.diff === 0).length; return soccer ? `${w} G, ${d} E, ${s.length - w - d} P` : `${w}-${s.length - w - d}`; };
+  const l10 = (g) => { const s = g.slice(-10); return { wl: wl(s), n: s.length, diff: s.reduce((t, x) => t + x.diff, 0) / (s.length || 1), pf: s.reduce((t, x) => t + x.pf, 0) / (s.length || 1), pa: s.reduce((t, x) => t + x.pa, 0) / (s.length || 1) }; };
   const unit = isNBA(ev) || ev.path.includes('nfl') ? 'puntos' : 'goles';
   const items = [];
-  const rH = rest(H), rA = rest(A);
-  if (rH != null && rA != null) items.push([rH > rA ? 'good' : rH < rA ? 'bad' : '', `${ev.home_abbr}: ${rH === 0 ? 'juega dos días seguidos' : rH + ' día' + (rH > 1 ? 's' : '') + ' de descanso'} · ${ev.away_abbr}: ${rA === 0 ? 'juega dos días seguidos' : rA + ' día' + (rA > 1 ? 's' : '')}`]);
-  for (const [g, abbr] of [[H, ev.home_abbr], [A, ev.away_abbr]]) {
-    const s = streak(g); if (s && s.n >= 3) items.push([s.win ? 'good' : 'bad', `${abbr}: racha de ${s.n} ${s.win ? 'victorias' : 'derrotas'} seguidas`]);
+  const [rH, rA] = sides.map(([g, , ok]) => (ok ? rest(g) : null));
+  const rTxt = (r) => (r == null ? 'descanso sin datos' : r === 0 ? 'juega dos días seguidos' : `${r} día${r > 1 ? 's' : ''} de descanso`);
+  if (rH != null || rA != null) items.push([rH == null || rA == null || rH === rA ? '' : rH > rA ? 'good' : 'bad', `${ev.home_abbr}: ${rTxt(rH)} · ${ev.away_abbr}: ${rTxt(rA)}`]);
+  for (const [g, abbr, ok] of sides) if (!ok) items.push(['', `${abbr}: ESPN no sigue su liga, así que no hay datos de su descanso ni de su racha`]);
+  for (const [g, abbr, ok] of sides) {
+    const s = ok && streak(g); if (s && s.n >= 3) items.push([s.draw ? '' : s.win ? 'good' : 'bad', `${abbr}: racha de ${s.n} ${s.draw ? 'empates' : s.win ? 'victorias' : 'derrotas'} ${s.draw ? 'seguidos' : 'seguidas'}`]);
   }
   if (ev.home_rec?.home) items.push(['', `${ev.home_abbr} en casa esta temporada: ${ev.home_rec.home}`]);
   if (ev.away_rec?.road) items.push(['', `${ev.away_abbr} fuera esta temporada: ${ev.away_rec.road}`]);
-  for (const [g, abbr] of [[H, ev.home_abbr], [A, ev.away_abbr]]) {
-    const t = l10(g); if (t.n) items.push([t.diff > 0 ? 'good' : 'bad', `${abbr} últimos ${t.n}: ${t.w}-${t.n - t.w}, ${t.diff > 0 ? '+' : ''}${t.diff.toFixed(1).replace('.', ',')} de diferencia media, ${t.pf.toFixed(0)} ${unit} a favor y ${t.pa.toFixed(0)} en contra`]);
+  for (const [g, abbr, ok] of sides) {
+    const t = l10(g); if (ok && t.n) items.push([t.diff > 0 ? 'good' : t.diff < 0 ? 'bad' : '', `${abbr} últimos ${t.n}: ${t.wl}, ${t.diff > 0 ? '+' : ''}${t.diff.toFixed(1).replace('.', ',')} de diferencia media, ${t.pf.toFixed(soccer ? 1 : 0).replace('.', ',')} ${unit} a favor y ${t.pa.toFixed(soccer ? 1 : 0).replace('.', ',')} en contra por partido`]);
   }
   const h2h = H.filter((x) => String(x.oppId) === String(ev.away_id));
-  if (h2h.length) { const w = h2h.filter((x) => x.win).length; items.push([w > h2h.length - w ? 'good' : w < h2h.length - w ? 'bad' : '', `${ev.home_abbr} contra ${ev.away_abbr} esta temporada: ${w}-${h2h.length - w}`]); }
-  return `<div class="card"><h4>DETALLES QUE PUEDEN CAMBIARLO TODO</h4><ul class="dots">${items.map(([c, t]) => `<li class="${c}">${esc(t)}</li>`).join('')}</ul></div>`;
+  if (h2h.length) { const b = h2h.reduce((t, x) => t + Math.sign(x.diff), 0); items.push([b > 0 ? 'good' : b < 0 ? 'bad' : '', `${ev.home_abbr} contra ${ev.away_abbr} esta temporada: ${wl(h2h)}`]); }
+  return `<div class="card"><h4>DETALLES QUE PUEDEN CAMBIARLO TODO</h4><ul class="dots">${items.map(([c, t]) => `<li class="${c}">${esc(t)}</li>`).join('')}</ul>${soccer ? '<p class="mut tiny">Cuenta todas las competiciones del equipo (liga, copas y Europa), sin amistosos. G = ganados, E = empatados, P = perdidos.</p>' : ''}</div>`;
 }
 
 function marketsSection(a, ai) {
