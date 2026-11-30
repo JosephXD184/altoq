@@ -450,7 +450,7 @@ function absences(ctx) {
 }
 function soccerFinish(ev, ctx, s, lhAdj, la, why, notes, nGames) {
   const { rh, ra, live } = why;
-  const out = { model: why.cup ? 'Fútbol v4 · copas' : 'Fútbol v4', why, ...s, xgHome: lhAdj, xgAway: la, nGames, live: !!live,
+  const out = { model: why.cup ? 'Fútbol v4 · copas' : why.peru ? 'Liga 1 v1' : 'Fútbol v4', why, ...s, xgHome: lhAdj, xgAway: la, nGames, live: !!live,
     context: [...(rh.promoted ? [ev.home_abbr + ': sin temporada anterior en ESPN → tratado como ascendido (0,88/1,12)'] : []), ...(ra.promoted ? [ev.away_abbr + ': sin temporada anterior en ESPN → tratado como ascendido (0,88/1,12)'] : []), ...notes] };
   const lines = ctx.lines; const fair = (p) => (p ? 1 / p : null);
   out.fair = { home: fair(s.pHome), draw: fair(s.pDraw), away: fair(s.pAway), over: fair(s.pOver25), under: fair(1 - s.pOver25), btts: fair(s.pBTTS), noBtts: fair(1 - s.pBTTS) };
@@ -475,13 +475,141 @@ function soccerFinish(ev, ctx, s, lhAdj, la, why, notes, nGames) {
   return out;
 }
 
+const liveOf = (ev) => (ev.state === 'in' ? { minute: parseInt(ev.clock) || null, sh: +ev.score?.[1] || 0, sa: +ev.score?.[0] || 0 } : null);
+// ---------- Copas nacionales (Copa del Rey, DFB-Pokal, Coppa Italia): el mismo modelo para las tres ----------
+// Calibrado con los 318 partidos de 2025-26 y 2026-27 con algún equipo de 1.ª o 2.ª (log-loss 1,025 → 0,815; resultado a los 90').
+// Fuerza por división frente a la primera: 2.ª 0,65 · 3.ª o menos 0,35 en las primeras rondas y 0,55 después
+// (los modestos que siguen vivos son mejores que los eliminados al principio)
+const DOM_CUPS = { 'soccer/esp.copa_del_rey': ['esp.1', 'esp.2'], 'soccer/ger.dfb_pokal': ['ger.1', 'ger.2'], 'soccer/ita.coppa_italia': ['ita.1', 'ita.2'] };
+export const DOM = { home: 1.2, away: 0.9, media: 1.3, goals: 0.95, S: [1, 0.65], low: 0.35, lowLate: 0.55 };
+async function predictDomCup(M, ev, ctx) {
+  const [l1, l2] = await Promise.all(DOM_CUPS[ev.path].map((s) => leagueLight('soccer/' + s)));
+  if (!l1 || !l2) return null;
+  const early = /qualifying|preliminary|first-round/.test(ev.stage || '');
+  const side = (id) => {
+    for (const [i, L] of [l1, l2].entries()) { const r = L.R[String(id)]; if (r) return { slug: DOM_CUPS[ev.path][i], media: L.media, r, S: DOM.S[i] }; }
+    return { slug: '3.ª o inferior', media: DOM.media, r: { att: 1, def: 1, gp: 0 }, S: early ? DOM.low : DOM.lowLate, self: true };
+  };
+  const h = side(ev.home_id), a = side(ev.away_id), hf = ev.neutral ? 1 : DOM.home, af = ev.neutral ? 1 : DOM.away;
+  const rh = { att: h.r.att * h.S, def: h.r.def / h.S, gp: h.r.gp, promoted: h.r.promoted }, ra = { att: a.r.att * a.S, def: a.r.def / a.S, gp: a.r.gp, promoted: a.r.promoted };
+  const ab = absences(ctx);
+  const lh = Math.min(6, DOM.media * DOM.goals * hf * rh.att * ra.def * ab.h.att * ab.a.def), la = Math.min(6, DOM.media * DOM.goals * af * ra.att * rh.def * ab.a.att * ab.h.def);
+  const live = liveOf(ev), s = simSoccer(lh, la, live?.minute ?? null, live?.sh, live?.sa);
+  const why = { kind: 'soccer', cup: { dom: true, h: { ...h, raw: h.r }, a: { ...a, raw: a.r }, media: DOM.media, hf, af, cupOnly: null, blend: 0, goals: DOM.goals, ko: true, shrink: 1, koFlat: 1 }, homeAvg: DOM.media * hf, awayAvg: DOM.media * af, media: DOM.media, rh, ra, live, abs: ab };
+  const src = (x, t) => `${t}: ${x.self ? x.slug + ' (sin tabla en ESPN)' : x.slug.toUpperCase()} · fuerza ${x.S.toFixed(2)}`;
+  return soccerFinish(ev, ctx, s, lh, la, why, [`Copa: ${src(h, ev.home_abbr)} · ${src(a, ev.away_abbr)}. Resultado a los 90 minutos`, ...ab.notes(ev)], 0);
+}
+// ---------- Liga 1 Perú ----------
+// Ataque y defensa con todos los partidos de 2 años (pesan la mitad cada 365 días; 8 partidos "ficticios" a la media).
+// Ajustado con 2025 y validado con los 307 de 2026 (que el ajuste no vio): log-loss 1,029 (frecuencias) → 0,988
+export const PERU = { hl: 365, K: 8 };
+async function fitPeru(path) {
+  const y = new Date().getFullYear();
+  const pages = await Promise.all([y - 2, y - 1, y].map((yy) => getJ(`${BASE(path)}/scoreboard?dates=${yy}&limit=1000`)));
+  const games = [], pend = [], seen = new Set(), now = Date.now();
+  for (const e of pages.flatMap((p) => p?.events || [])) {
+    if (seen.has(e.id)) continue; seen.add(e.id);
+    const c = e.competitions[0], h = c.competitors.find((x) => x.homeAway === 'home'), a = c.competitors.find((x) => x.homeAway === 'away');
+    const g = { id: e.id, date: new Date(e.date).getTime(), home: String(h.team.id), away: String(a.team.id), hp: +h.score, ap: +a.score, stage: e.season?.slug || '', hn: h.team.shortDisplayName || h.team.displayName, an: a.team.shortDisplayName || a.team.displayName };
+    if (e.status.type.state === 'post') { if (/FULL_TIME|FINAL/.test(e.status.type.name)) games.push(g); } // sin aplazados
+    else if (/semifinal/.test(g.stage)) pend.push({ ...g, aggH: +(h.aggregateScore ?? 0) || 0, aggA: +(a.aggregateScore ?? 0) || 0, leg: c.leg?.value || 1 });
+  }
+  games.sort((x, z) => x.date - z.date); pend.sort((x, z) => z.leg - x.leg);
+  const gs = games.filter((g) => g.date > now - 730 * DAY); if (!gs.length) return null;
+  const W = gs.map((g) => Math.pow(0.5, (now - g.date) / DAY / PERU.hl)), sw = W.reduce((s, w) => s + w, 0);
+  const mh = gs.reduce((s, g, i) => s + W[i] * g.hp, 0) / sw, ma = gs.reduce((s, g, i) => s + W[i] * g.ap, 0) / sw;
+  const R = {}; for (const g of gs) for (const t of [g.home, g.away]) (R[t] ||= { att: 1, def: 1, gp: 0 }).gp++;
+  const k = PERU.K * (mh + ma) / 2;
+  for (let it = 0; it < 12; it++) {
+    const x = {}; for (const t in R) x[t] = { af: 0, ae: 0, df: 0, de: 0 };
+    gs.forEach((g, i) => {
+      const H = R[g.home], A = R[g.away], w = W[i];
+      x[g.home].af += w * g.hp; x[g.home].ae += w * mh * A.def; x[g.away].df += w * g.hp; x[g.away].de += w * mh * H.att;
+      x[g.away].af += w * g.ap; x[g.away].ae += w * ma * H.def; x[g.home].df += w * g.ap; x[g.home].de += w * ma * A.att;
+    });
+    for (const t in R) { R[t].att = (x[t].af + k) / (x[t].ae + k); R[t].def = (x[t].df + k) / (x[t].de + k); }
+  }
+  return { kind: 'peru', R, mh, ma, games, pend, nGames: gs.length };
+}
+// Mezcla de simulaciones (rival por definir): cada escenario pesa lo probable que es
+function mixSims(list) {
+  const o = { pHome: 0, pDraw: 0, pAway: 0, pOver25: 0, pBTTS: 0, dist: {} };
+  for (const [w, s] of list) { for (const f of ['pHome', 'pDraw', 'pAway', 'pOver25', 'pBTTS']) o[f] += w * s[f]; for (const [m, p] of Object.entries(s.dist)) o.dist[m] = (o.dist[m] || 0) + w * p; }
+  o.top = Object.entries(o.dist).sort((x, y) => y[1] - x[1]).slice(0, 3);
+  for (let l = -3.5; l <= 3.5; l += 1) { let p = 0; for (const [m, q] of Object.entries(o.dist)) { const [h, a] = m.split('-').map(Number); if (h - a + l > 0) p += q; } if (!o.ah || Math.abs(p - 0.5) < Math.abs(o.ah.p - 0.5)) o.ah = { line: l, p }; }
+  return o;
+}
+async function predictPeru(M, ev, ctx) {
+  if (!M) return null;
+  const lam = (hid, aid) => { const H = M.R[hid], A = M.R[aid]; return H && A ? [M.mh * H.att * A.def, M.ma * A.att * H.def] : null; };
+  // Final con rival por definir: los dos semifinalistas que quedan, pesados por su probabilidad de pasar
+  const opts = (id) => {
+    if (M.R[id]) return [[1, id, '']];
+    const g = M.pend[0], l = g && lam(g.home, g.away); if (!l) return null;
+    const s = simSoccer(l[0], l[1]); let p = 0;
+    for (const [m, q] of Object.entries(s.dist)) { const [h, a] = m.split('-').map(Number), d = g.aggH + h - g.aggA - a; p += d > 0 ? q : d === 0 ? q / 2 : 0; } // global igualado: 50/50
+    return [[p, g.home, g.hn], [1 - p, g.away, g.an]];
+  };
+  const oh = opts(String(ev.home_id)), oa = opts(String(ev.away_id)); if (!oh || !oa) return null;
+  const ab = absences(ctx), live = liveOf(ev), parts = [];
+  for (const [w1, h] of oh) for (const [w2, a] of oa) {
+    if (h === a) continue;
+    const l = lam(h, a); if (!l) return null;
+    const lh = l[0] * ab.h.att * ab.a.def, la = l[1] * ab.a.att * ab.h.def;
+    parts.push([w1 * w2, simSoccer(lh, la, live?.minute ?? null, live?.sh, live?.sa), lh, la, h, a]);
+  }
+  const tw = parts.reduce((s, p) => s + p[0], 0); if (!tw) return null;
+  parts.forEach((p) => { p[0] /= tw; });
+  const s = parts.length === 1 ? parts[0][1] : mixSims(parts);
+  const avg = (f) => parts.reduce((t, p) => t + p[0] * f(p), 0);
+  const lh = avg((p) => p[2]), la = avg((p) => p[3]);
+  const rOf = (i) => ({ att: avg((p) => M.R[p[i]].att), def: avg((p) => M.R[p[i]].def), gp: Math.round(avg((p) => M.R[p[i]].gp)) });
+  const tbd = [...oh, ...oa].filter((o) => o[2]);
+  const why = { kind: 'soccer', peru: true, homeAvg: M.mh, awayAvg: M.ma, media: (M.mh + M.ma) / 2, rh: rOf(4), ra: rOf(5), live, abs: ab };
+  const notes = [...(tbd.length ? [`Rival por definir: ${tbd.map((o) => `${o[2]} ${Math.round(o[0] * 100)} %`).join(' · ')} de llegar (la probabilidad mezcla los dos escenarios)`] : []), ...ab.notes(ev)];
+  return soccerFinish(ev, ctx, s, lh, la, why, notes, M.nGames);
+}
+// ---------- NBA: cuartos y carrera a X ----------
+// Simula el partido posesión a posesión (25 por equipo y cuarto). Calibrado con 1.527 partidos (reparto por cuarto y desviaciones)
+// y comprobado con 330 jugada a jugada: carrera a X, modelo → real: 37→34 %, 46→46 %, 55→55 %, 63→62 %
+const NBA_Q = { margin: [0.297, 0.295, 0.233, 0.175], total: [0.2542, 0.2508, 0.2544, 0.2406], back: [0, 0.122, 0.075, 0.14], poss: 25 };
+export const RACE_Q = [10, 15, 20, 25], RACE_FULL = Array.from({ length: 19 }, (_, i) => 10 + 5 * i);
+export function simQuarters(margin, total, n = 16000) {
+  const ppp = 0.03 + 0.68 + 0.42, nP = NBA_Q.poss, race = (xs) => Object.fromEntries(xs.map((x) => [x, { home: 0, away: 0, none: 0 }]));
+  const out = { n, q: [0, 1, 2, 3].map(() => ({ w: { home: 0, draw: 0, away: 0 }, home: new Int32Array(120), away: new Int32Array(120), all: new Int32Array(240), race: race(RACE_Q) })), race: race(RACE_FULL) };
+  for (let i = 0; i < n; i++) {
+    const mg = margin + 5.9 * randn(); // incertidumbre del propio modelo (14 de azar del partido → 15,08 en total)
+    let H = 0, A = 0, lead = 0, fi = 0, first = Math.random() < 0.5;
+    for (let q = 0; q < 4; q++) {
+      const m = NBA_Q.margin[q] * mg - NBA_Q.back[q] * lead, t = NBA_Q.total[q] * total, Q = out.q[q];
+      const ph = Math.max(0.2, (t + m) / 2 / nP / ppp), pa = Math.max(0.2, (t - m) / 2 / nP / ppp);
+      let h = 0, a = 0, qi = 0;
+      for (let k = 0; k < nP * 2; k++) {
+        const home = (k % 2 === 0) === first, u = Math.random() / (home ? ph : pa);
+        const pt = u < 0.03 ? 1 : u < 0.37 ? 2 : u < 0.51 ? 3 : 0; if (!pt) continue;
+        if (home) h += pt; else a += pt;
+        const v = home ? h : a, V = home ? H + h : A + a, sd = home ? 'home' : 'away';
+        while (qi < RACE_Q.length && v >= RACE_Q[qi]) Q.race[RACE_Q[qi++]][sd]++;
+        while (fi < RACE_FULL.length && V >= RACE_FULL[fi]) out.race[RACE_FULL[fi++]][sd]++;
+      }
+      while (qi < RACE_Q.length) Q.race[RACE_Q[qi++]].none++;
+      Q.w[h > a ? 'home' : h < a ? 'away' : 'draw']++; Q.home[h]++; Q.away[a]++; Q.all[h + a]++;
+      H += h; A += a; lead += h - a - NBA_Q.margin[q] * mg; first = !first;
+    }
+    while (fi < RACE_FULL.length) out.race[RACE_FULL[fi++]].none++;
+  }
+  return out;
+}
+
 // ---------- API pública ----------
 export function modelFor(path) {
   if (path === 'basketball/nba') return { fit: () => memo('fit' + path, 6e5, () => fitNBA(path)), predict: predictNBA, name: 'NBA v2.5' };
   if (path === 'football/nfl') return { fit: () => memo('fit' + path, 6e5, () => fitNFL(path)), predict: predictNFL, name: 'NFL ridge' };
   if (SOCCER_OK.includes(path)) return { fit: () => memo('fit' + path, 6e5, () => fitSoccer(path)), predict: predictSoccer, name: 'Fútbol v4' };
   if (/uefa\.|conmebol\./.test(path)) return { fit: () => fitCup(path), predict: predictCup, name: 'Fútbol v4 · copas' };
-  return null; // Liga 1 Perú, etc.: pendiente → N/D
+  if (DOM_CUPS[path]) return { fit: async () => ({ kind: 'cup' }), predict: predictDomCup, name: 'Fútbol v4 · copas' };
+  if (path === 'soccer/per.1') return { fit: () => memo('fit' + path, 6e5, () => fitPeru(path)), predict: predictPeru, name: 'Liga 1 v1' };
+  return null;
 }
 export const pendingReason = (path) => (/uefa/.test(path) ? 'Copas europeas: capa del modelo pendiente (necesita los ratings de todas las ligas de origen) → N/D' : /per\.1/.test(path) ? 'Liga 1 Perú: modelo por diferencia de gol pendiente → N/D' : 'Modelo no disponible para esta competición → N/D');
 export async function summaryFor(path, id) { return memo('sum' + id, 6e5, () => getJ(`${BASE(path)}/summary?event=${id}`)); }

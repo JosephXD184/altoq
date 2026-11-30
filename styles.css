@@ -686,3 +686,10 @@ table.stb{width:100%;border-collapse:collapse;font-size:14px;white-space:nowrap}
 .tmt b{color:var(--ink)}
 .thead,.tgrid>.card{min-width:0}
 .tcoach{margin:4px 0;font-size:15px}.tcoach b{margin-left:4px}
+/* Fotos dentro de su fila: el tamaño pequeño manda sobre la regla general de 56 px */
+.ph.sm img:first-child,.ph.sm .ini{width:40px;height:40px}
+.ph img:first-child,.ph .ini{display:block;max-width:100%;max-height:100%;overflow:hidden}
+.ph .ini{display:grid}
+.prow .pinfo{min-width:0}
+@media (max-width:640px){.seg.wide button{padding:11px 4px;font-size:13px;min-width:0}}
+@media (max-width:640px){.seg.wide:has(>button:nth-child(5)) button{font-size:11px;padding:11px 1px;letter-spacing:-.02em}}

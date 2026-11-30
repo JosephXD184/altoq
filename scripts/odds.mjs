@@ -10,7 +10,7 @@ const API = 'https://api.the-odds-api.com/v4';
 // Ligas de ALTOQ (mismas claves que usa la página)
 const SPORTS = ['soccer_epl', 'soccer_spain_la_liga', 'soccer_italy_serie_a', 'soccer_germany_bundesliga', 'soccer_france_ligue_one',
   'soccer_uefa_champs_league', 'soccer_uefa_europa_league', 'soccer_uefa_europa_conference_league', 'soccer_conmebol_copa_libertadores',
-  'soccer_brazil_campeonato', 'soccer_argentina_primera_division', 'basketball_nba', 'americanfootball_nfl'];
+  'soccer_brazil_campeonato', 'soccer_argentina_primera_division', 'basketball_nba', 'americanfootball_nfl', 'soccer_spain_copa_del_rey', 'soccer_germany_dfb_pokal', 'soccer_italy_coppa_italia'];
 if (!KEY) { console.error('Falta el secreto ODDSAPI_KEY'); process.exit(1); }
 mkdirSync(OUT, { recursive: true });
 
