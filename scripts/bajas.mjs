@@ -56,7 +56,7 @@ for (const { date, maxAge } of plan) {
     console.error(date, e.message);
     if (e.message === 'budget') break;
     if (!existsSync(f)) writeFileSync(f, JSON.stringify({ date, error: e.message, at: now }));
-    if (/key|token/i.test(e.message)) process.exitCode = 1; // clave mala: falla; límites del plan: solo se avisa
+    if (/key|token|suspend/i.test(e.message)) process.exitCode = 1; // clave mala: falla; límites del plan: solo se avisa
   }
 }
 // limpia días viejos
