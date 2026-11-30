@@ -1,5 +1,5 @@
 // ALTOQ · login con Google (Firebase), cuotas en tiempo real (The Odds API) y detector de valor (EV+).
-import { modelFor, pendingReason, summaryFor, logPrediction, preLogged, settleResults, registryStats, simQuarters, RACE_Q } from './model.js?v=40';
+import { modelFor, pendingReason, summaryFor, logPrediction, preLogged, settleResults, registryStats, simQuarters, RACE_Q } from './model.js?v=41';
 const CFG = window.RUSHTOP_CONFIG || {};
 const TZ = 'America/Lima';
 const $ = (s) => document.querySelector(s);
@@ -1191,7 +1191,7 @@ function teamGames(path, teamId) {
     const me = c.competitors.find((x) => x.id === String(teamId) || x.team?.id === String(teamId));
     const op = c.competitors.find((x) => x !== me);
     const pf = scoreVal(me?.score), pa = scoreVal(op?.score);
-    return { id: e.id, date: e.date, home: me?.homeAway === 'home', opp: op?.team?.abbreviation || op?.team?.shortDisplayName || '?', oppId: op?.team?.id || op?.id, pf, pa, diff: pf - pa, win: pf > pa, lg: e.league?.slug || '', isLg: e.league?.isTournament === false && !/friendly/.test(e.league?.slug || '') };
+    return { id: e.id, date: e.date, home: me?.homeAway === 'home', opp: op?.team?.abbreviation || op?.team?.shortDisplayName || '?', oppId: op?.team?.id || op?.id, pf, pa, diff: pf - pa, win: pf > pa, lg: e.league?.slug || '', lgn: (e.league?.abbreviation || e.league?.name || '').replace(/^(UEFA|CONMEBOL|Spanish|German|Italian|English|French|Brazilian|Argentine|Peruvian) /i, ''), isLg: e.league?.isTournament === false && !/friendly/.test(e.league?.slug || '') };
   }).filter((g) => isFinite(g.diff)).sort((a, b) => new Date(a.date) - new Date(b.date));
 }
 
@@ -1571,7 +1571,8 @@ function historySection(ev) {
   const teamId = h.team === 'home' ? ev.home_id : ev.away_id;
   const abbr = h.team === 'home' ? ev.home_abbr : ev.away_abbr;
   const oppId = h.team === 'home' ? ev.away_id : ev.home_id;
-  const all = teamGames(ev.path, teamId);
+  // Fútbol: todas las competiciones del equipo (sin amistosos), como en «Detalles»
+  const soccer = isSoccerEv(ev), all0 = teamGames(soccer ? 'soccer/all' : ev.path, teamId), all = all0 && (soccer ? all0.filter((x) => !/friendly/.test(x.lg)) : all0);
   const head = `<div class="card hist"><div class="hhead"><div><h3>Historial de ${esc(abbr)}</h3>`;
   if (all === undefined) return head + `<p class="mut">Cargando…</p></div></div></div>`;
   if (!all) return head + `<p class="mut">No disponible.</p></div></div></div>`;
@@ -1585,10 +1586,10 @@ function historySection(ev) {
   const bars = g.map((x) => {
     const hgt = (Math.abs(x.diff) / max) * 100;
     const d = new Date(x.date);
-    return `<div class="bcol" title="${esc(x.home ? 'vs ' : '@ ')}${esc(x.opp)} · ${x.pf}-${x.pa}">
+    return `<div class="bcol" title="${esc(x.home ? 'vs ' : '@ ')}${esc(x.opp)} · ${x.pf}-${x.pa}${soccer && x.lgn ? ' · ' + esc(x.lgn) : ''}">
       <div class="up">${x.diff > 0 ? `<span>+${x.diff}</span><i class="win" style="height:${hgt}%"></i>` : ''}</div>
       <div class="dn">${x.diff <= 0 ? `<i class="loss" style="height:${hgt}%"></i><span>${x.diff}</span>` : ''}</div>
-      <small>${d.getDate()}/${d.getMonth() + 1}<br><b>${x.home ? '' : '@'}${esc(x.opp)}</b></small></div>`;
+      <small>${d.getDate()}/${d.getMonth() + 1}<br><b>${x.home ? '' : '@'}${esc(x.opp)}</b>${soccer && x.lgn ? `<em>${esc(x.lgn)}</em>` : ''}</small></div>`;
   }).join('');
   const dr = g.filter((x) => x.diff === 0).length;
   return head + `<span class="mut">${w}-${dr ? dr + '-' : ''}${g.length - w - dr} en este tramo · ${avg > 0 ? '+' : ''}${avg.toFixed(1).replace('.', ',')} de diferencia media</span></div>
@@ -1596,7 +1597,7 @@ function historySection(ev) {
     <div class="filters"><div class="seg">${btn('n', 5, 'L5')}${btn('n', 10, 'L10')}${btn('n', 20, 'L20')}${btn('n', 'h2h', 'H2H')}${btn('n', 'season', 'Temporada')}</div>
       <div class="seg">${btn('side', 'all', 'Todos')}${btn('side', 'home', 'Casa')}${btn('side', 'away', 'Fuera')}</div></div>
     ${g.length ? `<div class="chart">${bars}</div>` : '<p class="mut" style="padding:20px 0">Sin partidos en este filtro.</p>'}
-    <p class="mut tiny">Diferencia de ${isNBA(ev) || ev.path.includes('nfl') ? 'puntos' : 'goles'} de ${esc(abbr)} en cada partido. Por encima de 0 = ganó. Pasa el ratón por una barra para ver el marcador.</p></div>`;
+    <p class="mut tiny">Diferencia de ${isNBA(ev) || ev.path.includes('nfl') ? 'puntos' : 'goles'} de ${esc(abbr)} en cada partido. Por encima de 0 = ganó${soccer ? ', 0 = empató' : ''}. Pasa el ratón por una barra para ver el marcador.${soccer ? ' Cuenta todas las competiciones (liga, copas y Europa), sin amistosos; debajo de cada partido sale cuál.' + (all.some((x) => x.isLg) ? '' : ' ESPN no sigue la liga de este equipo, así que solo aparecen sus partidos de copa.') : ''}</p></div>`;
 }
 
 const INJ_ES = { Out: 'Baja', 'Day-To-Day': 'Duda', Questionable: 'Duda', Doubtful: 'Duda', Probable: 'Probable', Suspension: 'Sanción' };
@@ -2453,7 +2454,9 @@ function soccerBajasSection(ev, sum) {
       if (listed.has(normN(p.displayName))) continue;
       const g = playerGames(ev.path, p.id); if (!g || !g.length) continue;
       const last = g[g.length - 1], cs = cardStreak(g);
-      if (last.rc > 0) rows.push(`<div class="inj"><b>${esc(p.displayName)}</b> <span class="chip bad">Roja en su último partido</span><div class="mut tiny">Probable sanción (${new Date(last.date).toLocaleDateString('es-PE', { day: 'numeric', month: 'short' })} vs ${esc(last.opp)}).</div></div>`);
+      // si el equipo ya jugó 3 o más partidos desde la roja, la sanción se da por cumplida
+      const since = last.rc > 0 ? (teamGames('soccer/all', teamId) || []).filter((x) => !/friendly/.test(x.lg) && new Date(x.date) - new Date(last.date) > 432e5 && new Date(x.date) < new Date(ev.commence_time)).length : 0;
+      if (last.rc > 0 && since < 3) rows.push(`<div class="inj"><b>${esc(p.displayName)}</b> <span class="chip bad">Roja en su último partido</span><div class="mut tiny">${since ? `Su equipo ya jugó ${since} partido${since > 1 ? 's' : ''} desde entonces: puede haber cumplido la sanción` : 'Probable sanción'} (${new Date(last.date).toLocaleDateString('es-PE', { day: 'numeric', month: 'short' })} vs ${esc(last.opp)}).</div></div>`);
       else if (cs.total >= 4) rows.push(`<div class="inj"><b>${esc(p.displayName)}</b> <span class="chip warn">${cs.total} amarillas</span><div class="mut tiny">Cerca del ciclo de suspensión por acumulación (depende del reglamento de la liga).</div></div>`);
     }
     const src = CFG.bajasData ? 'API-Football' : 'Sofascore';
@@ -2461,7 +2464,7 @@ function soccerBajasSection(ev, sum) {
     return `<div><div class="ihead"><b>${esc(abbr)}</b>${miss?.[side]?.length ? `<span class="mut tiny">${miss[side].length} baja${miss[side].length === 1 ? '' : 's'}</span>` : ''}</div>${rows.join('') || `<p class="mut tiny">${empty}</p>`}</div>`;
   };
   return `<div class="card"><div class="ihead"><h4>BAJAS, LESIONES Y SANCIONES</h4></div><div class="icols">${ord(ev, teamBlock('away'), teamBlock('home')).join('')}</div>
-    <p class="mut tiny">Bajas de ${CFG.bajasData ? 'API-Football' : 'Sofascore (fuente no oficial)'}, actualizadas cada 30 min${miss?.confirmed ? ' · alineaciones confirmadas' : ''}. El modelo resta a cada equipo según lo titular que es el jugador y sus goles y asistencias. Las sanciones por tarjetas también salen del historial de cada jugador.</p></div>`;
+    <p class="mut tiny">Bajas de ${CFG.bajasData ? 'API-Football' : 'Sofascore (fuente no oficial)'}, actualizadas cada ${CFG.bajasData ? '2 h' : '30 min'}${miss?.confirmed ? ' · alineaciones confirmadas' : ''}. El modelo resta a cada equipo según lo titular que es el jugador y sus goles y asistencias. Las sanciones por tarjetas también salen del historial de cada jugador.</p></div>`;
 }
 // ----- Boleto: seguimiento en vivo de apuestas de jugador -----
 // Estado del partido y la estadística actual del jugador desde el resumen en vivo de ESPN
