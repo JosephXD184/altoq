@@ -694,3 +694,7 @@ table.stb{width:100%;border-collapse:collapse;font-size:14px;white-space:nowrap}
 @media (max-width:640px){.seg.wide button{padding:11px 4px;font-size:13px;min-width:0}}
 @media (max-width:640px){.seg.wide:has(>button:nth-child(5)) button{font-size:11px;padding:11px 1px;letter-spacing:-.02em}}
 .bcol small em{display:block;font-style:normal;font-size:9px;opacity:.75;max-width:54px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Props con el método de valor: cuota de la casa y EV */
+.pmet span.tiny+b+span.tiny{font-size:10.5px;white-space:nowrap}
+.pline .chip{margin-top:4px;display:inline-block;font-size:10.5px}
+@media (max-width:760px){.prow .pm-model{display:none}}

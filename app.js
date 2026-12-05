@@ -1,5 +1,5 @@
 // ALTOQ · login con Google (Firebase), cuotas en tiempo real (The Odds API) y detector de valor (EV+).
-import { modelFor, pendingReason, summaryFor, logPrediction, preLogged, settleResults, registryStats, simQuarters, RACE_Q } from './model.js?v=42';
+import { modelFor, pendingReason, summaryFor, logPrediction, preLogged, settleResults, registryStats, simQuarters, RACE_Q } from './model.js?v=43';
 const CFG = window.RUSHTOP_CONFIG || {};
 const TZ = 'America/Lima';
 const $ = (s) => document.querySelector(s);
@@ -1157,7 +1157,7 @@ function posTracker(sev, group, id, soccer, sk) {
 }
 // ---------- Página del partido ----------
 // Datos extra de ESPN (se piden al abrir el partido y se guardan en caché)
-const D = { sum: {}, sched: {}, roster: {}, glog: {}, stand: {}, live: {}, xodds: {}, tsched: {}, tfix: {}, season: {} };
+const D = { sum: {}, sched: {}, roster: {}, glog: {}, stand: {}, live: {}, xodds: {}, tsched: {}, tfix: {}, season: {}, pbets: {} };
 const espnBase = (p) => `https://site.api.espn.com/apis/site/v2/sports/${p}`;
 const getJ = (u) => fetch(u).then((r) => (r.ok ? r.json() : null)).catch(() => null);
 async function cached(bucket, key, url, maxAge = 6e5) {
@@ -1812,16 +1812,22 @@ function defRanks(path) { return defTable(path)?.rank || null; }
 
 // Proyección para ESTE partido:
 //  base = 40 % últimos 5 + 35 % últimos 10 + 25 % temporada
-//  × rival: puntos que permite el rival frente a la media de la liga (efecto a la mitad)
+//  × rival: puntos que permite el rival frente a la media de la liga (efecto completo)
 //  × casa/fuera: su rendimiento como local o visitante frente a su media (efecto a la mitad, si hay ≥3 partidos)
+// Método de valor: los partidos contra rivales muy inferiores al de hoy pesan la mitad (inflan los números),
+// y el rival entra completo: producción × (lo que concede el rival / media real de la liga)
 function projectPlayer(g, stat, oppId, isHome, dt) {
   const vals = g.map((x) => STATS[stat].f(x));
-  const season = mean(vals), l5 = mean(vals.slice(-5)), l10 = mean(vals.slice(-10));
+  const str = (id) => { const k = String(id); return dt?.pf?.[k] != null && dt?.pa?.[k] != null ? dt.pf[k] - dt.pa[k] : null; };
+  const sOpp = str(oppId), gap = g[0]?.soccer ? 0.8 : 6;
+  const w = g.map((x) => { const s = str(x.oppId); return sOpp != null && s != null && s < sOpp - gap ? 0.5 : 1; });
+  const wmean = (from) => { let a = 0, b = 0; for (let i = Math.max(0, from); i < vals.length; i++) { a += vals[i] * w[i]; b += w[i]; } return b ? a / b : null; };
+  const season = wmean(0), l5 = wmean(vals.length - 5), l10 = wmean(vals.length - 10);
   const base = 0.4 * l5 + 0.35 * l10 + 0.25 * season;
   let fOpp = 1, fHA = 1;
   // Atajadas: dependen de lo que ataca el rival. Faltas y offsides: sin ajuste por rival. Resto: de lo que concede el rival.
-  if (stat === 'SV') { if (dt?.pf?.[String(oppId)] && dt.leaguePf) fOpp = 1 + 0.5 * (dt.pf[String(oppId)] / dt.leaguePf - 1); }
-  else if (!['YC', 'FC', 'FS', 'OFF'].includes(stat) && dt && dt.pa[String(oppId)] && dt.league) fOpp = 1 + 0.5 * (dt.pa[String(oppId)] / dt.league - 1);
+  if (stat === 'SV') { if (dt?.pf?.[String(oppId)] && dt.leaguePf) fOpp = dt.pf[String(oppId)] / dt.leaguePf; }
+  else if (!['YC', 'FC', 'FS', 'OFF'].includes(stat) && dt && dt.pa[String(oppId)] && dt.league) fOpp = dt.pa[String(oppId)] / dt.league;
   const side = g.filter((x) => x.home === isHome).map((x) => STATS[stat].f(x));
   if (side.length >= 3 && season > 0) fHA = 1 + 0.5 * (mean(side) / season - 1);
   const proj = Math.max(0, base * fOpp * fHA);
@@ -1831,13 +1837,16 @@ function projectPlayer(g, stat, oppId, isHome, dt) {
 const suggestLine = (proj) => Math.max(0.5, Math.floor(proj) + 0.5);
 // Probabilidad de superar la línea: Poisson para estadísticas pequeñas, Normal para el resto
 function poissonCdf(k, l) { let p = Math.exp(-l), s = p; for (let i = 1; i <= k; i++) { p *= l / i; s += p; } return s; }
+// Binomial negativa con media m y varianza v (> m): P(X ≤ k)
+function nbCdf(k, m, v) { const r = (m * m) / (v - m), q = m / (r + m); let p = Math.pow(1 - q, r), s = p; for (let i = 1; i <= k; i++) { p *= ((i - 1 + r) / i) * q; s += p; } return s; }
 function normCdf(z) { const t = 1 / (1 + 0.2316419 * Math.abs(z)); const d = 0.3989423 * Math.exp(-z * z / 2); const p = d * t * (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274)))); return z > 0 ? 1 - p : p; }
 function probOver(pr, line) {
   const { proj, sd } = pr;
-  if (proj < 8) { // conteo pequeño: Poisson
-    const k = Math.floor(line);
-    const pAtMost = poissonCdf(k, proj);
-    const pPush = Number.isInteger(line) ? poissonCdf(k, proj) - (k > 0 ? poissonCdf(k - 1, proj) : 0) : 0;
+  if (proj < 8) { // conteo pequeño: Poisson, o binomial negativa si el jugador varía más de lo que da Poisson
+    const k = Math.floor(line), v = (sd || 0) ** 2;
+    const cdf = v > proj * 1.05 && proj > 0 ? (j) => nbCdf(j, proj, v) : (j) => poissonCdf(j, proj);
+    const pAtMost = cdf(k);
+    const pPush = Number.isInteger(line) ? cdf(k) - (k > 0 ? cdf(k - 1) : 0) : 0;
     return { over: 1 - pAtMost, under: pAtMost - pPush, push: pPush };
   }
   const s = Math.max(sd, Math.sqrt(proj), 1);
@@ -2573,6 +2582,54 @@ function bestLine(pr, soccer, stat) {
   }
   return best;
 }
+// ---------- Cuotas de jugador de DraftKings (vía ESPN, gratis) para el método de valor ----------
+// Más/Menos: vienen en pares, primero "Más" y luego "Menos". Hitos "N+": solo la cara "Más" (= más de N-0,5)
+const PB_OU = { 1: 'PTS', 3: 'REB', 2: 'AST', 4: '3PM', 90: 'PRA', 88: 'PR', 87: 'PA', 89: 'RA', 5: 'STL', 6: 'BLK' };
+const PB_MS = { 218: 'PTS', 220: 'REB', 219: 'AST', 221: '3PM', 225: 'PRA', 226: 'PA', 222: 'STL', 223: 'BLK' };
+const PB_MS_SOC = { 267: 'SOT', 266: 'SH', 219: 'SAST', 268: 'OFF', 269: 'FC', 271: 'SV' };
+const PB_GOAL = { 230: 0.5, 39: 1.5, 40: 2.5 }; // marca en cualquier momento, 2+ y 3+ goles
+const VAL_EV = 0.10; // margen de seguridad por el error del modelo
+const pbUrl = (ev, page) => { const [s, l] = ev.path.split('/'); return `https://sports.core.api.espn.com/v2/sports/${s}/leagues/${l}/events/${ev.id}/competitions/${ev.id}/odds/100/propBets?limit=1000&page=${page}`; };
+// Map idJugador → { stat → [{ line, over, under }] } · undefined mientras carga, null si la casa no tiene props
+function propBook(ev) {
+  if (ev.state !== 'pre' || !ev.path) return null;
+  const p1 = need('pbets', ev.id + '|1', pbUrl(ev, 1));
+  if (p1 === undefined) return undefined;
+  if (!p1?.items?.length) return null;
+  let items = p1.items;
+  if ((p1.pageCount || 1) > 1) { const p2 = need('pbets', ev.id + '|2', pbUrl(ev, 2)); if (p2 === undefined) return undefined; items = items.concat(p2?.items || []); }
+  const memo = D.pbets[ev.id + '|map']; if (memo?.n === items.length) return memo.v;
+  const soc = isSoccerEv(ev), out = new Map();
+  const slot = (pid, stat, line) => { const m = out.get(pid) || out.set(pid, {}).get(pid); const l = (m[stat] ||= []); let o = l.find((x) => x.line === line); if (!o) l.push((o = { line })); return o; };
+  for (const it of items) {
+    // NBA: odds.decimal · fútbol: current.over.decimal (y a veces current.under)
+    const pid = (it.athlete?.$ref || '').match(/athletes\/(\d+)/)?.[1], t = +it.type?.id, price = +(it.odds?.decimal?.value ?? it.current?.over?.decimal);
+    if (!pid || !(price > 1)) continue;
+    const tgt = parseFloat(it.current?.target?.value ?? it.odds?.total?.value);
+    const under = +it.current?.under?.decimal || null;
+    if (soc && under && (PB_MS_SOC[t] || PB_GOAL[t])) { const o = slot(pid, PB_MS_SOC[t] || 'SG', PB_GOAL[t] ?? tgt - 0.5); o.over = price; o.under = under; continue; }
+    if (!soc && PB_OU[t] && isFinite(tgt)) { const o = slot(pid, PB_OU[t], tgt); if (o.ou && o.over) o.under = price; else { o.over = price; o.ou = true; delete o.under; } }
+    else if (!soc && PB_MS[t] && isFinite(tgt)) { const o = slot(pid, PB_MS[t], tgt - 0.5); if (!o.ou) o.over = price; }
+    else if (soc && PB_MS_SOC[t] && isFinite(tgt)) slot(pid, PB_MS_SOC[t], tgt - 0.5).over = price;
+    else if (soc && PB_GOAL[t]) slot(pid, 'SG', PB_GOAL[t]).over = price;
+  }
+  D.pbets[ev.id + '|map'] = { n: items.length, v: out };
+  return out;
+}
+// La mejor cuota de la casa para un jugador y estadística, según el EV del modelo
+function bestOffer(pr, offers, soccer) {
+  let best = null;
+  for (const o of offers || []) for (const pick of soccer ? ['over'] : ['over', 'under']) {
+    const price = o[pick]; if (!price || price > 10) continue; // colas tipo lotería: ahí el modelo es poco fiable
+    const pm = probOver(pr, o.line)[pick], ev_ = pm * price - 1;
+    // prob. del mercado sin margen: solo cuando la casa da las dos caras
+    const mk = o.over && o.under ? (1 / o[pick]) / (1 / o.over + 1 / o.under) : null;
+    // primero las que se pueden comprobar (dos caras y a ≤10 pp del mercado), luego por EV
+    const rank = ev_ - (mk == null || pm - mk > 0.10 ? 1 : 0);
+    if (!best || rank > best.rank) best = { line: o.line, pick, pm, price, ev_, mk, rank };
+  }
+  return best;
+}
 function propsGames() {
   const live = S.analysis.filter((a) => a.ev.state !== 'post' && a.ev.path && fcVisible(a));
   const today = limaDay(Date.now());
@@ -2606,13 +2663,17 @@ function viewProps() {
   for (const a of games) {
     const ev = a.ev;
     if (P.game !== 'all' && String(ev.id) !== P.game) continue;
-    const dt = defTable(ev.path);
+    const dt = defTable(ev.path), book = propBook(ev);
+    if (book === undefined) pending++;
     for (const side of ['away', 'home']) {
       const teamId = side === 'home' ? ev.home_id : ev.away_id, oppId = side === 'home' ? ev.away_id : ev.home_id;
       const abbr = side === 'home' ? ev.home_abbr : ev.away_abbr, oppAbbr = side === 'home' ? ev.away_abbr : ev.home_abbr;
       const roster = need('roster', teamId, `${espnBase(ev.path)}/teams/${teamId}/roster`);
       if (!roster) { pending++; continue; }
       for (const p of roster.athletes || []) {
+        // sin cuota de la casa no hay valor que medir: ni se descarga su historial
+        const offers = book?.get(String(p.id));
+        if (!P.noOdds && (book === undefined || !offers)) continue;
         total++;
         need('glog', p.id, glogUrl(ev.path, p.id));
         const g = playerGames(ev.path, p.id);
@@ -2627,14 +2688,23 @@ function viewProps() {
         for (const stat of stats) {
           if (soccer && (stat === 'SV') !== (grp === 'GK')) continue;
           const pr = projectPlayer(g, stat, oppId, side === 'home', dt);
-          const b = bestLine(pr, soccer, stat); if (!b) continue;
+          // Método de valor: se evalúan las líneas que paga la casa; sin cuota, solo la línea del modelo (no es pick)
+          const o = bestOffer(pr, offers?.[stat], soccer);
+          const b = o || (P.noOdds && !offers ? ((x) => x && { line: x.line, pick: x.pick, pm: x.p, price: null, ev_: null, mk: null })(bestLine(pr, soccer, stat)) : null);
+          if (!b) continue;
           const vals = pr.vals, seg = vals.slice(-tramoN);
           const hits = seg.filter((v) => (b.pick === 'over' ? v > b.line : v < b.line)).length;
           const hr = seg.length ? hits / seg.length : null;
-          if (hr == null || hr < 0.5) continue; // el historial también tiene que acompañar
-          const value = b.p >= 0.6 && hr >= 0.6;
+          if (hr == null) continue;
+          // 3 indicadores (con una sola casa, el de "≥3 casas" queda para que lo compares tú):
+          //  EV del modelo ≥ 10 % · el modelo ve más que el mercado sin margen · el historial respalda (acierto ≥ lo que paga la cuota)
+          // Sin las dos caras no se puede quitar el margen → no se puede comprobar el valor.
+          // Como en los partidos: si el modelo se separa >10 pp del mercado sin margen, le falta algo (rol, minutos, lesión) → Revisar
+          const stats_ok = b.price ? hr >= 1 / b.price : false;
+          const odd = b.ev_ != null && b.ev_ >= VAL_EV && b.pm - (b.mk ?? 1 / b.price) > 0.10;
+          const value = b.ev_ != null && b.ev_ >= VAL_EV && b.mk != null && b.pm > b.mk && !odd && stats_ok;
           if (P.onlyValue && !value) continue;
-          const r = { ev, side, p, abbr, oppAbbr, stat, line: b.line, pick: b.pick, pm: b.p, pr, hits, n: seg.length, hr, value, fav: favs.has(String(p.id)), score: b.p + 0.6 * hr };
+          const r = { ev, side, p, abbr, oppAbbr, stat, line: b.line, pick: b.pick, pm: b.pm, price: b.price, evv: b.ev_, mk: b.mk, odd, pr, hits, n: seg.length, hr, value, fav: favs.has(String(p.id)), score: (value ? 100 : odd ? -150 :b.price && b.mk == null ? -100 : 0) + Math.min(b.ev_ ?? -1, 5) };
           if (P.stat !== 'ALL') rows.push(r);
           else if (!bestRow || r.score > bestRow.score) bestRow = r;
         }
@@ -2643,34 +2713,42 @@ function viewProps() {
     }
   }
   rows.sort((x, y) => y.score - x.score);
-  const head = `<div class="phead2"><div><h2 style="margin:0">Props de ${soccer ? 'hoy' : 'esta noche'}</h2><span class="mut">${P.stat === 'ALL' ? 'La mejor apuesta de cada jugador' : esc(STATS[P.stat].label)} · cuota justa entre 1,50 y 1,90 con la probabilidad a favor</span></div>
+  const head = `<div class="phead2"><div><h2 style="margin:0">Props de ${soccer ? 'hoy' : 'esta noche'}</h2><span class="mut">${P.stat === 'ALL' ? 'Una apuesta por jugador' : esc(STATS[P.stat].label)} · solo cuenta como valor si el EV del modelo es ≥ 10 % con la cuota de DraftKings</span></div>
       <div class="seg">${[['l5', 'L5'], ['l10', 'L10'], ['l20', 'L20'], ['season', 'Temporada']].map(([k, l]) => `<button data-ptramo="${k}" class="${P.tramo === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
     <div class="ptools">${viewSeg}
       <div class="chips inline">${chip('ALL', 'Mejor de cada uno')}${statList.map((k) => chip(k, CHIP[k] || STATS[k].short)).join('')}</div>
     </div>
     <div class="ptools">${gameSel}
       <div class="seg">${(soccer ? POS_SOC : POS_NBA).map(([k, l]) => `<button data-ppos="${k}" class="${P.pos === k ? 'on' : ''}">${l}</button>`).join('')}</div>
-      <button class="pill ${P.onlyValue ? 'onp' : ''}" data-ptoggle="onlyValue" title="Prob. del modelo ≥ 60 % y acierto en el tramo ≥ 60 %">Más fiables</button>
+      <button class="pill ${P.onlyValue ? 'onp' : ''}" data-ptoggle="onlyValue" title="EV ≥ 10 %, el modelo por encima del mercado sin margen y el historial a favor">Solo valor</button>
+      <button class="pill ${P.noOdds ? 'onp' : ''}" data-ptoggle="noOdds" title="Jugadores sin cuota de la casa: solo la línea del modelo, sin valor medible">Sin cuota</button>
       <button class="pill ${P.favs ? 'onp' : ''}" data-ptoggle="favs">★ Favoritas</button>
     </div>`;
   if (!games.length) return head + `<div class="card empty">No hay partidos próximos en esta liga.</div>`;
   const status = pending ? `<p class="mut tiny">Cargando jugadores… (${total - pending}/${total || '…'})</p>` : '';
-  if (!rows.length) return head + status + `<div class="card empty">${pending ? 'Cargando…' : P.favs ? 'Aún no tienes favoritas: toca ☆ en un jugador.' : 'Ninguna prop cumple estos filtros.'}</div>`;
+  const noBook = games.every((a) => propBook(a.ev) === null);
+  if (!rows.length) return head + status + `<div class="card empty">${pending ? 'Cargando…' : P.favs ? 'Aún no tienes favoritas: toca ☆ en un jugador.' : noBook && !P.noOdds ? 'DraftKings todavía no publica cuotas de jugadores para estos partidos. Sin cuota no hay valor que medir (toca “Sin cuota” para ver las líneas del modelo).' : P.onlyValue ? 'Ninguna prop pasa la regla de valor ahora mismo (EV ≥ 10 %). Lo normal es que la mayoría no pase.' : 'Ninguna prop cumple estos filtros.'}</div>`;
+  const nVal = rows.filter((r) => r.value).length;
   const row = (r) => {
     const lab = (CHIP[r.stat] || STATS[r.stat].short);
+    // sin las dos caras el EV no es comprobable: no se muestra
+    const evTxt = r.evv == null || r.mk == null ? '—' : signed((r.evv * 100).toFixed(1)).replace('.', ',') + ' %';
+    const tag = r.value ? '<span class="chip okc">Valor · compara en 2 casas más</span>' : r.odd ? `<span class="chip warn">Revisar: el modelo se separa ${Math.round((r.pm - (r.mk ?? 1 / r.price)) * 100)} pp de la cuota</span>` : '';
     return `<div class="prow ${r.value ? 'val' : ''}">
       <button class="star ${r.fav ? 'on' : ''}" data-fav="${esc(r.p.id)}" title="Favorita">${r.fav ? '★' : '☆'}</button>
       <div class="ph sm">${face(r.ev.path, r.p, r.p.id)}</div>
       <div class="pinfo" data-openpl="${esc(r.ev.id)}|${r.side}|${esc(r.p.id)}|${r.stat}"><b>${esc(r.p.displayName)}</b><div class="mut tiny">${esc(r.abbr)} · ${esc(posEs(r.p))} · ${r.side === 'home' ? 'vs' : '@'} ${esc(r.oppAbbr)} · ${fmtTime(r.ev.commence_time)}</div></div>
-      <div class="pline"><b class="${r.pick === 'over' ? 'acc' : ''}">${propTxt(0, r.pick, r.line)}</b> <span class="mut">${esc(lab)}</span><div class="mut tiny">proy. ${num1(r.pr.proj)}</div></div>
-      <div class="pmet"><span class="mut tiny">Modelo</span><b class="${rateCls(r.pm)}">${pctEs(r.pm)}</b></div>
-      <div class="pmet"><span class="mut tiny">${{ l5: 'L5', l10: 'L10', l20: 'L20', season: 'Temp.' }[P.tramo]}</span><b class="${rateCls(r.hr)}">${r.hits}/${r.n}</b></div>
-      <div class="pmet"><span class="mut tiny">Cuota justa</span><b class="acc">${fmtOdd(1 / r.pm)}</b></div>
-      <button class="add ${propInSlip(r) ? 'in' : ''}" data-qadd="${esc(r.ev.id)}|${r.side}|${esc(r.p.id)}|${r.stat}|${r.line}|${r.pick}">${propInSlip(r) ? '✓' : '+'}</button>
+      <div class="pline"><b class="${r.pick === 'over' ? 'acc' : ''}">${propTxt(0, r.pick, r.line)}</b> <span class="mut">${esc(lab)}</span><div class="mut tiny">proy. ${num1(r.pr.proj)} · ${{ l5: 'L5', l10: 'L10', l20: 'L20', season: 'Temp.' }[P.tramo]} ${r.hits}/${r.n}</div>${tag ? `<div>${tag}</div>` : ''}</div>
+      <div class="pmet pm-model"><span class="mut tiny">Modelo</span><b class="${rateCls(r.pm)}">${pctEs(r.pm)}</b><span class="mut tiny">justa ${fmtOdd(1 / r.pm)}</span></div>
+      <div class="pmet"><span class="mut tiny">DraftKings</span><b>${r.price ? fmtOdd(r.price) : '—'}</b><span class="mut tiny">${r.mk != null ? `mercado ${fmtOdd(1 / r.mk)}` : r.price ? 'solo “o más”' : 'sin cuota'}</span></div>
+      <div class="pmet"><span class="mut tiny">EV</span><b class="${r.evv == null ? '' : r.value ? 'good' : r.evv < 0 ? 'bad' : ''}">${evTxt}</b></div>
+      <button class="add ${propInSlip(r) ? 'in' : ''}" data-qadd="${esc(r.ev.id)}|${r.side}|${esc(r.p.id)}|${r.stat}|${r.line}|${r.pick}|${r.price || ''}">${propInSlip(r) ? '✓' : '+'}</button>
     </div>`;
   };
   const body = `<div class="card plist">${rows.slice(0, 120).map(row).join('')}</div>`;
-  return head + status + body + `<p class="mut tiny">Para cada jugador se busca la línea en la que el modelo le da entre 53 % y 66 % (cuota justa ≈ 1,50-1,90) y que además se haya cumplido en al menos la mitad del tramo. “Más fiables”: modelo ≥ 60 % y acierto ≥ 60 %. Si tu casa paga más que la cuota justa, hay valor. Toca un jugador para mover la línea.</p>`;
+  const oneSided = rows.some((r) => r.price) && !rows.some((r) => r.mk != null);
+  const sum = rows.some((r) => r.price) ? `<p class="mut tiny" style="margin:0 2px 8px">${nVal ? `<b class="good">${nVal} con valor</b> según el modelo` : 'Ninguna pasa la regla de valor ahora mismo'} · ordenadas por EV.${oneSided ? ' DraftKings solo publica “N o más” en estos partidos: sin la cara “Menos” no se puede quitar el margen, así que aquí no hay valor comprobable; úsalo como referencia y compara en tus casas.' : ''}</p>` : '';
+  return head + status + sum + body + `<p class="mut tiny">Método de valor: para cada jugador se miran las líneas que paga DraftKings (vía ESPN) y se queda una sola apuesta, la de mayor EV = prob. del modelo × cuota − 1. Es <b>valor</b> si cumple: EV ≥ 10 % (margen por el error del modelo), la casa da Más y Menos (sin las dos caras no se puede quitar el margen), el modelo ve más que el mercado sin margen pero a no más de 10 pp (si se separa más, al modelo le falta algo, como un cambio de rol o de minutos: sale como “Revisar”) y el historial del tramo acierta al menos lo que implica la cuota. La proyección usa la temporada con más peso a lo reciente, local/visita, y lo que concede el rival frente a la media de la liga; los partidos contra rivales muy inferiores pesan la mitad. <b>Falta el 1.er indicador:</b> la página solo tiene una casa gratis; antes de apostar, comprueba la cuota en al menos 2 casas más. Toca un jugador para mover la línea.</p>`;
 }
 // Tarjeta de un partido con sus mercados de resultado (sin estadísticas de jugadores)
 function gameMarketsCard(a) {
@@ -2691,7 +2769,7 @@ function gameMarketsCard(a) {
 const propId = (evId, pid, stat, pick, line) => `${evId}|prop|${pid}|${stat}|${pick}|${line}`;
 const propInSlip = (r) => getSlip().some((x) => x.id === propId(r.ev.id, r.p.id, r.stat, r.pick, r.line));
 function quickAddProp(spec) {
-  const [evId, side, pid, stat, lineS, pick] = spec.split('|'), line = +lineS;
+  const [evId, side, pid, stat, lineS, pick, priceS] = spec.split('|'), line = +lineS, bookPrice = +priceS || null;
   const a = S.analysis.find((x) => String(x.ev.id) === evId); if (!a) return;
   const ev = a.ev, oppId = side === 'home' ? ev.away_id : ev.home_id, teamId = side === 'home' ? ev.home_id : ev.away_id;
   const g = playerGames(ev.path, pid); if (!g) return;
@@ -2703,7 +2781,7 @@ function quickAddProp(spec) {
   if (s.some((x) => x.id === id)) s = s.filter((x) => x.id !== id);
   else s.push({ id, game: matchName(ev, true), time: ev.commence_time, market: 'Jugador · ' + STATS[stat].label,
     pick: `${p?.displayName || 'Jugador'} ${propTxt(0, pick, line)} ${STATS[stat].label.toLowerCase()}`,
-    price: null, book: '', pModel: pm, path: ev.path, eventId: ev.id, pid, pname: p?.displayName, stat, line, side: pick, proj: pr.proj,
+    price: bookPrice, book: bookPrice ? 'DraftKings' : '', pModel: pm, path: ev.path, eventId: ev.id, pid, pname: p?.displayName, stat, line, side: pick, proj: pr.proj,
     avgMin: ev.path.startsWith('soccer') ? null : mean(g.slice(-10).map((x) => x.min)) });
   setSlip(s); render();
 }
