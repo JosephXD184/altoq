@@ -1,5 +1,5 @@
 // ALTOQ · login con Google (Firebase), cuotas en tiempo real (The Odds API) y detector de valor (EV+).
-import { modelFor, pendingReason, summaryFor, logPrediction, preLogged, settleResults, registryStats, simQuarters, RACE_Q } from './model.js?v=44';
+import { modelFor, pendingReason, summaryFor, logPrediction, preLogged, settleResults, registryStats, simQuarters, RACE_Q } from './model.js?v=45';
 const CFG = window.RUSHTOP_CONFIG || {};
 const TZ = 'America/Lima';
 const $ = (s) => document.querySelector(s);
@@ -722,6 +722,8 @@ function allPicks() {
       const name = pk.market === 'h2h' ? (pk.side === 'home' ? ev.home_team : pk.side === 'away' ? ev.away_team : 'Draw') : pk.market === 'spreads' ? (pk.side === 'home' ? ev.home_team : ev.away_team) : pk.side;
       const o = m?.outcomes.find((x) => x.name === name);
       const price = pk.price ?? o?.best.price;
+      // Nada obvio ni casi imposible (igual que en Props): cuota 1,40-4,00 y el modelo entre 30 % y 75 %
+      if (!price || price < PROP_ODDS[0] || price > PROP_ODDS[1] || pk.p < PROP_P[0] || pk.p > PROP_P[1]) continue;
       out.push({ ai, a, mi, o, pk, price, ev_: price ? pk.p * price - 1 : null, label: SIDE_LABEL(ev, pk.market, pk.side, ev.lines) });
     }
   }
@@ -733,7 +735,7 @@ function viewValor() {
   const rules = S.liga === 'nba' ? 'NBA v2.5: sin pick si el modelo se separa >10 pp del mercado; ventaja solo si el hándicap difiere ≥3 pts o el total ≥8 pts de la línea de la casa.'
     : S.liga === 'nfl' ? 'NFL: sin pick si se separa >10 pp del mercado; solo es apostable una cuota de la casa que supere la cuota justa del modelo.'
     : 'Fútbol v4: sin pick si se separa >10 pp de la casa; solo si la casa paga la cuota mínima (justa × 1,10). Máximo 1% del banco, sin combinadas, sin favoritos obvios.';
-  const head = `<h2>Picks del modelo</h2><p class="mut tiny" style="margin-bottom:12px">${rules} La probabilidad mostrada es siempre la del modelo.</p>`;
+  const head = `<h2>Picks del modelo</h2><p class="mut tiny" style="margin-bottom:12px">${rules} Solo cuotas entre 1,40 y 4,00 con el modelo entre 30 % y 75 %: nada obvio ni casi imposible. La probabilidad mostrada es siempre la del modelo.</p>`;
   const rev = S.analysis.filter((a) => a.ev.pred?.verdict === 'Revisar' && a.ev.state === 'pre');
   const revHtml = rev.length ? `<div class="card" style="margin-top:12px"><h4>REVISAR (&gt;10 pp con la casa)</h4>${rev.map((a) => `<div class="row-link" data-open="${esc(a.ev.id)}"><b>${esc(matchName(a.ev))}</b> <span class="mut tiny">${esc(a.ev.pred.verdictWhy)}</span></div>`).join('')}</div>` : '';
   if (S.modelStatus) return head + `<div class="card empty">${esc(S.modelStatus)}</div>`;
@@ -2596,6 +2598,7 @@ const PB_MS = { 218: 'PTS', 220: 'REB', 219: 'AST', 221: '3PM', 225: 'PRA', 226:
 const PB_MS_SOC = { 267: 'SOT', 266: 'SH', 219: 'SAST', 268: 'OFF', 269: 'FC', 271: 'SV' };
 const PB_GOAL = { 230: 0.5, 39: 1.5, 40: 2.5 }; // marca en cualquier momento, 2+ y 3+ goles
 const VAL_EV = 0.10; // margen de seguridad por el error del modelo
+const PROP_ODDS = [1.4, 4], PROP_P = [0.3, 0.75]; // sin favoritos obvios ni apuestas casi imposibles
 const pbUrl = (ev, page) => { const [s, l] = ev.path.split('/'); return `https://sports.core.api.espn.com/v2/sports/${s}/leagues/${l}/events/${ev.id}/competitions/${ev.id}/odds/100/propBets?limit=1000&page=${page}`; };
 // Map idJugador → { stat → [{ line, over, under }] } · undefined mientras carga, null si la casa no tiene props
 function propBook(ev) {
@@ -2627,8 +2630,10 @@ function propBook(ev) {
 function bestOffer(pr, offers, soccer) {
   let best = null;
   for (const o of offers || []) for (const pick of soccer ? ['over'] : ['over', 'under']) {
-    const price = o[pick]; if (!price || price > 10) continue; // colas tipo lotería: ahí el modelo es poco fiable
+    // Nada obvio ni casi imposible: cuota 1,40-4,00 y el modelo entre 30 % y 75 %
+    const price = o[pick]; if (!price || price < PROP_ODDS[0] || price > PROP_ODDS[1]) continue;
     const pm = probOver(pr, o.line)[pick], ev_ = pm * price - 1;
+    if (pm < PROP_P[0] || pm > PROP_P[1]) continue;
     // prob. del mercado sin margen: solo cuando la casa da las dos caras
     const mk = o.over && o.under ? (1 / o[pick]) / (1 / o.over + 1 / o.under) : null;
     // primero las que se pueden comprobar (dos caras y a ≤10 pp del mercado), luego por EV
@@ -2755,7 +2760,7 @@ function viewProps() {
   const body = `<div class="card plist">${rows.slice(0, 120).map(row).join('')}</div>`;
   const oneSided = rows.some((r) => r.price) && !rows.some((r) => r.mk != null);
   const sum = rows.some((r) => r.price) ? `<p class="mut tiny" style="margin:0 2px 8px">${nVal ? `<b class="good">${nVal} con valor</b> según el modelo` : 'Ninguna pasa la regla de valor ahora mismo'} · ordenadas por EV.${oneSided ? ' DraftKings solo publica “N o más” en estos partidos: sin la cara “Menos” no se puede quitar el margen, así que aquí no hay valor comprobable; úsalo como referencia y compara en tus casas.' : ''}</p>` : '';
-  return head + status + sum + body + `<p class="mut tiny">Método de valor: para cada jugador se miran las líneas que paga DraftKings (vía ESPN) y se queda una sola apuesta, la de mayor EV = prob. del modelo × cuota − 1. Es <b>valor</b> si cumple: EV ≥ 10 % (margen por el error del modelo), la casa da Más y Menos (sin las dos caras no se puede quitar el margen), el modelo ve más que el mercado sin margen pero a no más de 10 pp (si se separa más, al modelo le falta algo, como un cambio de rol o de minutos: sale como “Revisar”) y el historial del tramo acierta al menos lo que implica la cuota. La proyección usa la temporada con más peso a lo reciente, local/visita, y lo que concede el rival frente a la media de la liga; los partidos contra rivales muy inferiores pesan la mitad. <b>Falta el 1.er indicador:</b> la página solo tiene una casa gratis; antes de apostar, comprueba la cuota en al menos 2 casas más. Toca un jugador para mover la línea.</p>`;
+  return head + status + sum + body + `<p class="mut tiny">Método de valor: para cada jugador se miran las líneas que paga DraftKings (vía ESPN) y se queda una sola apuesta, la de mayor EV = prob. del modelo × cuota − 1. Solo se miran cuotas entre 1,40 y 4,00 con el modelo entre 30 % y 75 % (nada obvio ni casi imposible). Es <b>valor</b> si cumple: EV ≥ 10 % (margen por el error del modelo), la casa da Más y Menos (sin las dos caras no se puede quitar el margen), el modelo ve más que el mercado sin margen pero a no más de 10 pp (si se separa más, al modelo le falta algo, como un cambio de rol o de minutos: sale como “Revisar”) y el historial del tramo acierta al menos lo que implica la cuota. La proyección usa la temporada con más peso a lo reciente, local/visita, y lo que concede el rival frente a la media de la liga; los partidos contra rivales muy inferiores pesan la mitad. <b>Falta el 1.er indicador:</b> la página solo tiene una casa gratis; antes de apostar, comprueba la cuota en al menos 2 casas más. Toca un jugador para mover la línea.</p>`;
 }
 // Tarjeta de un partido con sus mercados de resultado (sin estadísticas de jugadores)
 function gameMarketsCard(a) {
