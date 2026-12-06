@@ -1,5 +1,5 @@
 // ALTOQ · login con Google (Firebase), cuotas en tiempo real (The Odds API) y detector de valor (EV+).
-import { modelFor, pendingReason, summaryFor, logPrediction, preLogged, settleResults, registryStats, simQuarters, RACE_Q } from './model.js?v=46';
+import { modelFor, pendingReason, summaryFor, logPrediction, preLogged, settleResults, registryStats, simQuarters, RACE_Q } from './model.js?v=47';
 const CFG = window.RUSHTOP_CONFIG || {};
 const TZ = 'America/Lima';
 const $ = (s) => document.querySelector(s);
@@ -1695,19 +1695,29 @@ function detailsSection(ev) {
   const items = [];
   const [rH, rA] = sides.map(([g, , ok]) => (ok ? rest(g) : null));
   const rTxt = (r) => (r == null ? 'descanso sin datos' : r === 0 ? 'juega dos días seguidos' : `${r} día${r > 1 ? 's' : ''} de descanso`);
-  if (rH != null || rA != null) items.push([rH == null || rA == null || rH === rA ? '' : rH > rA ? 'good' : 'bad', `${ev.home_abbr}: ${rTxt(rH)} · ${ev.away_abbr}: ${rTxt(rA)}`]);
+  if (rH != null || rA != null) items.push([rH == null || rA == null || rH === rA ? '' : 'good', `${ev.home_abbr}: ${rTxt(rH)} · ${ev.away_abbr}: ${rTxt(rA)}`, rH > rA ? ev.home_abbr : ev.away_abbr]); // más descanso: a favor de ese equipo
   for (const [g, abbr, ok] of sides) if (!ok) items.push(['', `${abbr}: ESPN no sigue su liga, así que no hay datos de su descanso ni de su racha`]);
   for (const [g, abbr, ok] of sides) {
-    const s = ok && streak(g); if (s && s.n >= 3) items.push([s.draw ? '' : s.win ? 'good' : 'bad', `${abbr}: racha de ${s.n} ${s.draw ? 'empates' : s.win ? 'victorias' : 'derrotas'} ${s.draw ? 'seguidos' : 'seguidas'}`]);
+    const s = ok && streak(g); if (s && s.n >= 3) items.push([s.draw ? '' : s.win ? 'good' : 'bad', `${abbr}: racha de ${s.n} ${s.draw ? 'empates' : s.win ? 'victorias' : 'derrotas'} ${s.draw ? 'seguidos' : 'seguidas'}`, abbr]);
   }
-  if (ev.home_rec?.home) items.push(['', `${ev.home_abbr} en casa esta temporada: ${ev.home_rec.home}`]);
-  if (ev.away_rec?.road) items.push(['', `${ev.away_abbr} fuera esta temporada: ${ev.away_rec.road}`]);
+  const recC = (r) => { const [w, a, b] = String(r).split('-').map(Number), l = b == null ? a : b; return w > l ? 'good' : l > w ? 'bad' : ''; };
+  if (ev.home_rec?.home) items.push([recC(ev.home_rec.home), `${ev.home_abbr} en casa esta temporada: ${ev.home_rec.home}`, ev.home_abbr]);
+  if (ev.away_rec?.road) items.push([recC(ev.away_rec.road), `${ev.away_abbr} fuera esta temporada: ${ev.away_rec.road}`, ev.away_abbr]);
   for (const [g, abbr, ok] of sides) {
-    const t = l10(g); if (ok && t.n) items.push([t.diff > 0 ? 'good' : t.diff < 0 ? 'bad' : '', `${abbr} últimos ${t.n}: ${t.wl}, ${t.diff > 0 ? '+' : ''}${t.diff.toFixed(1).replace('.', ',')} de diferencia media, ${t.pf.toFixed(soccer ? 1 : 0).replace('.', ',')} ${unit} a favor y ${t.pa.toFixed(soccer ? 1 : 0).replace('.', ',')} en contra por partido`]);
+    const t = l10(g); if (ok && t.n) items.push([t.diff > 0 ? 'good' : t.diff < 0 ? 'bad' : '', `${abbr} últimos ${t.n}: ${t.wl}, ${t.diff > 0 ? '+' : ''}${t.diff.toFixed(1).replace('.', ',')} de diferencia media, ${t.pf.toFixed(soccer ? 1 : 0).replace('.', ',')} ${unit} a favor y ${t.pa.toFixed(soccer ? 1 : 0).replace('.', ',')} en contra por partido`, abbr]);
   }
   const h2h = H.filter((x) => String(x.oppId) === String(ev.away_id));
-  if (h2h.length) { const b = h2h.reduce((t, x) => t + Math.sign(x.diff), 0); items.push([b > 0 ? 'good' : b < 0 ? 'bad' : '', `${ev.home_abbr} contra ${ev.away_abbr} esta temporada: ${wl(h2h)}`]); }
-  return `<div class="card"><h4>DETALLES QUE PUEDEN CAMBIARLO TODO</h4><ul class="dots">${items.map(([c, t]) => `<li class="${c}">${esc(t)}</li>`).join('')}</ul>${soccer ? '<p class="mut tiny">Cuenta todas las competiciones del equipo (liga, copas y Europa), sin amistosos. G = ganados, E = empatados, P = perdidos.</p>' : ''}</div>`;
+  if (h2h.length) { const b = h2h.reduce((t, x) => t + Math.sign(x.diff), 0); items.push([b > 0 ? 'good' : b < 0 ? 'bad' : '', `${ev.home_abbr} contra ${ev.away_abbr} esta temporada: ${wl(h2h)}`, ev.home_abbr]); }
+  // bajas: lo que el modelo le resta a cada equipo
+  const miss = soccer ? SF.miss[ev.id]?.v : null, ab = SF.abs[ev.id];
+  if (miss && !miss.none) for (const [side, abbr] of [['home', ev.home_abbr], ['away', ev.away_abbr]]) {
+    const out = (miss[side] || []).filter((x) => x.type !== 'doubtful'), dud = (miss[side] || []).filter((x) => x.type === 'doubtful');
+    if (!out.length && !dud.length) { if (!miss.unk?.[side]) items.push(['good', `${abbr}: sin lesionados ni sancionados`, abbr]); continue; }
+    const a = ab?.[side], eff = a ? [a.att < 0.995 ? `−${Math.round((1 - a.att) * 100)} % ataque` : '', a.def > 1.005 ? `+${Math.round((a.def - 1) * 100)} % goles encajados` : ''].filter(Boolean).join(', ') : '';
+    const names = out.slice(0, 4).map((x) => x.name.split(' ').pop()).join(', ') + (out.length > 4 ? '…' : '');
+    items.push([out.length ? 'bad' : '', `${abbr}: ${out.length} baja${out.length === 1 ? '' : 's'}${names ? ' (' + names + ')' : ''}${dud.length ? ` y ${dud.length} duda${dud.length === 1 ? '' : 's'}` : ''}${eff ? ' → ' + eff : ''}`, abbr]);
+  }
+  return `<div class="card"><h4>DETALLES QUE PUEDEN CAMBIARLO TODO</h4><ul class="dots dcol">${items.map(([c, t, team]) => `<li class="${c}">${c && team ? `<span class="dtag">${c === 'good' ? 'A favor de' : 'En contra de'} ${esc(team)}</span>` : ''}${esc(t)}</li>`).join('')}</ul><p class="mut tiny"><span class="okt">Verde</span> = detalle favorable para ese equipo · <span class="badt">rojo</span> = detalle negativo.</p>${soccer ? '<p class="mut tiny">Cuenta todas las competiciones del equipo (liga, copas y Europa), sin amistosos. G = ganados, E = empatados, P = perdidos.</p>' : ''}</div>`;
 }
 
 function marketsSection(a, ai) {
@@ -2359,7 +2369,7 @@ async function sofaMissing(ev) {
   SF.miss[ev.id] = { t: Date.now(), v };
   return v;
 }
-// ---------- Bajas por API-Football (oficial), a través del intermediario de ALTOQ (CFG.bajasData) ----------
+// ---------- Bajas: lista pública de sportsgambler que descarga la tarea de GitHub (CFG.bajasData) ----------
 const AF = { day: {} };
 const STOPW = new Set(['fc', 'cf', 'sc', 'ac', 'afc', 'club', 'de', 'del', 'la', 'the', 'cd', 'ca', 'sd', 'ud', 'rc', 'fk', 'sk', 'ss', 'as', 'us', 'calcio', 'football', 'futbol']);
 const toks = (s) => normN(s).split(' ').filter((t) => t && !STOPW.has(t));
@@ -2369,38 +2379,49 @@ function nameSim(a, b) {
   const hit = A.filter((x) => B.some((y) => x === y || (x.length >= 4 && y.length >= 4 && (x.startsWith(y.slice(0, 4)) || y.startsWith(x.slice(0, 4)))))).length;
   return hit / Math.min(A.length, B.length);
 }
-async function afDay(date) {
-  const c = AF.day[date]; if (c && Date.now() - c.t < 12e5) return c.v;
+// Lista de bajas de todos los equipos (la escribe cada 3 h la tarea de GitHub .github/workflows/bajas.yml en la rama "data")
+async function bajasFile() {
+  const c = AF.file; if (c && Date.now() - c.t < 12e5) return c.v;
   let v;
   try {
-    // archivo por día que escribe la tarea de GitHub (.github/workflows/bajas.yml) en la rama "data"
-    const r = await fetch(`${CFG.bajasData.replace(/\/$/, '')}/${date}.json?_=${Math.floor(Date.now() / 6e5)}`);
-    v = r.status === 404 ? { error: 'nofile' } : await r.json();
+    const r = await fetch(`${CFG.bajasData.replace(/\/$/, '')}/injuries.json?_=${Math.floor(Date.now() / 6e5)}`);
+    v = r.ok ? await r.json() : { error: 'nofile' };
   } catch { v = { error: 'red' }; }
-  AF.day[date] = { t: Date.now(), v };
+  AF.file = { t: Date.now(), v };
   return v;
 }
-async function afMissing(ev) {
-  const d = await afDay(new Date(ev.commence_time).toISOString().slice(0, 10));
-  if (d?.error === 'nofile') return { none: true, msg: 'Las bajas de este día aún no se han descargado.' };
-  if (d?.error) return d.error === 'budget' ? { none: true, msg: 'Se alcanzó el límite diario de consultas de bajas; vuelve más tarde.' }
-    : { none: true, blocked: true, msg: /suspend/i.test(d.error) ? 'La lista de lesionados (API-Football) no estÃ¡ disponible: la cuenta gratis fue suspendida. A 2 h del partido se usan las alineaciones oficiales.' : /plan|season/i.test(d.error) ? 'El plan gratis de API-Football no da acceso a esta temporada.' : '' };
-  const ts = new Date(ev.commence_time).getTime() / 1000;
+// Equipo de la lista con el nombre más parecido al de ESPN (empate: el que tenga menos palabras de sobra)
+// Abreviaturas de la lista → nombre largo, para que coincida con ESPN
+const SG_ALIAS = [[/^Man /, "Manchester "], [/Nott\S*m/, "Nottingham"], [/^PSG$/, "Paris Saint-Germain"], [/ LP$/, " La Plata"], [/ OB$/, " Old Boys"], [/ Jrs$/, " Juniors"], [/^Atl\. /, "Atletico "], [/ Utd$/, " United"], [/^Union S-G$/, "Union St Gilloise"]];
+const sgName = (k) => SG_ALIAS.reduce((s, [re, to]) => s.replace(re, to), k);
+function bajasTeam(teams, name) {
   let best = null;
-  for (const f of d.fixtures || []) {
-    if (Math.abs(f.ts - ts) > 3 * 3600) continue;
-    for (const swap of [false, true]) {
-      const s = nameSim(ev.home_team, swap ? f.away : f.home) + nameSim(ev.away_team, swap ? f.home : f.away);
-      if (s >= 0.9 && (!best || s > best.s)) best = { f, swap, s };
-    }
+  for (const k of Object.keys(teams)) {
+    const s = nameSim(name, sgName(k)); if (s < 0.75) continue;
+    const A = toks(name), B = toks(sgName(k)), j = s * Math.min(A.length, B.length) / Math.max(A.length, B.length);
+    if (!best || s > best.s || (s === best.s && j > best.j)) best = { k, s, j };
   }
-  if (!best) return null;
-  const { f, swap } = best;
-  const pick = (tid) => (d.items || []).filter((x) => x.fx === f.id && x.tid === tid)
-    .map((x) => ({ name: x.name, pos: null, type: /question|doubt/i.test(x.type) ? 'doubtful' : 'missing', desc: x.reason || '', end: null }));
-  return { home: pick(swap ? f.aid : f.hid), away: pick(swap ? f.hid : f.aid), confirmed: false, src: 'API-Football' };
+  return best ? teams[best.k] : null;
 }
-// Fuente de bajas: API-Football si está configurado; si no, Sofascore (solo funciona en local)
+async function afMissing(ev) {
+  const d = await bajasFile();
+  if (d?.error) return { none: true, msg: d.error === 'nofile' ? 'La lista de bajas aún no se ha descargado.' : 'No se pudo leer la lista de bajas; se reintenta en unos minutos.' };
+  const kick = new Date(ev.commence_time);
+  const side = (name) => {
+    const list = bajasTeam(d.teams || {}, name);
+    if (!list) return null;
+    return list.map((x) => {
+      const ret = x.ret ? new Date(x.ret + 'T12:00:00') : null;
+      const back = ret && ret <= kick; // la fecha prevista de regreso es antes del partido: puede llegar
+      return { name: x.name, pos: x.pos === 'GK' ? 'G' : x.pos?.[0] || null, type: back || x.type === 'doubtful' ? 'doubtful' : 'missing', back,
+        desc: x.type === 'susp' && !/card|suspen|yellow|red/i.test(x.reason) ? 'Suspension' : x.reason || '', end: x.ret || null, gp: x.gp };
+    });
+  };
+  const home = side(ev.home_team), away = side(ev.away_team);
+  if (!home && !away) return { none: true, msg: 'La liga de estos equipos no está en la lista de bajas.' };
+  return { home: home || [], away: away || [], unk: { home: !home, away: !away }, confirmed: false, src: 'Sportsgambler', at: d.at };
+}
+// Fuente de bajas: la lista de la tarea de GitHub si está configurada; si no, Sofascore (solo funciona en local)
 async function absMissing(ev) {
   if (!CFG.bajasData) return sofaMissing(ev);
   const c = SF.miss[ev.id]; if (c && Date.now() - c.t < 18e5) return c.v;
@@ -2414,10 +2435,19 @@ function peekMissing(ev) {
   if ((!c || Date.now() - c.t > 18e5) && !SF.busy[ev.id]) { SF.busy[ev.id] = true; loadAbsences(ev).finally(() => { SF.busy[ev.id] = false; softRender(); }); }
   return c?.v;
 }
-const BODY_ES = { ankle: 'tobillo', knee: 'rodilla', hamstring: 'isquiotibiales', calf: 'gemelo', thigh: 'muslo', hip: 'cadera', foot: 'pie', groin: 'ingle', back: 'espalda', shoulder: 'hombro', muscle: 'muscular', muscular: 'muscular', leg: 'pierna', head: 'cabeza', achilles: 'tendón de Aquiles', 'cruciate ligament': 'ligamento cruzado', ligament: 'ligamento', toe: 'dedo del pie', hand: 'mano', arm: 'brazo', wrist: 'muñeca', rib: 'costilla', abdominal: 'abdominal', adductor: 'aductor', heel: 'talón', meniscus: 'menisco', concussion: 'conmoción', shin: 'tibia', neck: 'cuello', face: 'cara', chest: 'pecho', elbow: 'codo' };
+const BODY_ES = { 'lower leg': 'pierna', 'low back': 'zona lumbar', 'upper back': 'espalda', abdomen: 'abdomen', forearm: 'antebrazo', ankle: 'tobillo', knee: 'rodilla', hamstring: 'isquiotibiales', calf: 'gemelo', thigh: 'muslo', hip: 'cadera', foot: 'pie', groin: 'ingle', back: 'espalda', shoulder: 'hombro', muscle: 'muscular', muscular: 'muscular', leg: 'pierna', head: 'cabeza', achilles: 'tendón de Aquiles', 'cruciate ligament': 'ligamento cruzado', ligament: 'ligamento', toe: 'dedo del pie', hand: 'mano', arm: 'brazo', wrist: 'muñeca', rib: 'costilla', abdominal: 'abdominal', adductor: 'aductor', heel: 'talón', meniscus: 'menisco', concussion: 'conmoción', shin: 'tibia', neck: 'cuello', face: 'cara', chest: 'pecho', elbow: 'codo' };
 function descEs(d) {
   const s = String(d || '').trim(); if (!s) return 'Lesión';
+  if (/2nd yellow/i.test(s)) return 'Sanción por doble amarilla';
   if (/red card/i.test(s)) return 'Sanción por roja';
+  if (/^other$/i.test(s)) return 'Lesión';
+  if (/banned by club/i.test(s)) return 'Apartado por el club';
+  if (/not registered/i.test(s)) return 'No inscrito en la competición';
+  if (/^physical/i.test(s)) return 'Molestias físicas';
+  if (/cruciate/i.test(s)) return 'Lesión de ligamento cruzado';
+  if (/^(personal|private|family)/i.test(s)) return 'Motivos personales';
+  if (/^((lack of|no )?fitness|rest)$/i.test(s)) return 'Falta de ritmo o descanso';
+  if (BODY_ES[s.toLowerCase()]) { const b = BODY_ES[s.toLowerCase()]; return 'Lesión' + (/^(muscular|abdominal)$/.test(b) ? ' ' + b : ' de ' + b); }
   if (/yellow/i.test(s)) return 'Sanción por amarillas';
   if (/suspen/i.test(s)) return 'Sanción';
   if (/illness|sick/i.test(s)) return 'Enfermedad';
@@ -2428,7 +2458,7 @@ function descEs(d) {
   if (m) { const k = m[1].toLowerCase(); return 'Lesión' + (BODY_ES[k] ? (/^(muscular|abdominal)$/.test(BODY_ES[k]) ? ' ' + BODY_ES[k] : ' de ' + BODY_ES[k]) : m[1] ? ' (' + m[1] + ')' : ''); }
   return s;
 }
-const isSusp = (x) => /card|suspen/i.test(x.desc);
+const isSusp = (x) => /card|suspen|yellow/i.test(x.desc);
 // Jugador de ESPN con el mismo nombre (completo, o apellido + inicial)
 function espnMatch(ath, name) {
   const n = normN(name), parts = n.split(' '), last = parts[parts.length - 1], ini = parts[0]?.[0];
@@ -2443,9 +2473,9 @@ function absenceFor(ev, side, list) {
   const ath = roster?.athletes || [];
   let att = 1, def = 1; const notes = [];
   for (const x of list) {
-    const w = x.type === 'doubtful' ? 0.5 : x.type === 'bench' ? 0.6 : 1; // suplente hoy: puede entrar
+    const w = x.back ? 0.3 : x.type === 'doubtful' ? 0.5 : x.type === 'bench' ? 0.6 : 1; // suplente hoy: puede entrar
     const p = espnMatch(ath, x.name);
-    const tag = `${x.name} (${x.type === 'doubtful' ? 'duda' : x.type === 'bench' ? 'suplente hoy' : isSusp(x) ? 'sancionado' : 'lesionado'})`;
+    const tag = `${x.name} (${x.back ? 'puede volver' : x.type === 'doubtful' ? 'duda' : x.type === 'bench' ? 'suplente hoy' : isSusp(x) ? 'sancionado' : 'lesionado'})`;
     if (!p) { notes.push(`${tag}: sin datos de temporada, no ajusta`); continue; }
     const g = playerGames(ev.path, p.id); if (g === undefined) return undefined;
     // partidos del equipo = su récord (G-E-P) en esta competición; el gamelog solo trae los que jugó él
@@ -2620,10 +2650,12 @@ function soccerBajasSection(ev, sum) {
     const ab = SF.abs[ev.id]?.[side];
     for (const x of miss?.[side] || []) {
       listed.add(normN(x.name));
-      const ret = x.end ? new Date(x.end) : null, days = ret ? Math.max(0, Math.round((ret - new Date()) / 864e5)) : null;
-      const chip = x.type === 'bench' ? '<span class="chip warn">Suplente hoy</span>' : x.type === 'doubtful' ? '<span class="chip warn">Duda</span>' : isSusp(x) ? '<span class="chip bad">Sancionado</span>' : '<span class="chip bad">Lesionado</span>';
+      const ret = x.end ? new Date(x.end + (x.end.length === 10 ? 'T12:00:00' : '')) : null, days = ret ? Math.ceil((ret - Date.now()) / 864e5) : null;
+      const fd = (d) => d.toLocaleDateString('es-PE', { day: 'numeric', month: 'short' });
+      const when = x.type === 'bench' ? '' : !ret ? (isSusp(x) ? '' : ' · sin fecha de regreso') : days <= 0 ? ` · ya debería estar de vuelta (fecha prevista: ${fd(ret)})` : ` · vuelve aprox. el ${fd(ret)}: le falta${days === 1 ? '' : 'n'} <b>${days} día${days === 1 ? '' : 's'}</b>${x.back ? ', llega justo para este partido' : ''}`;
+      const chip = x.type === 'bench' ? '<span class="chip warn">Suplente hoy</span>' : x.back ? '<span class="chip warn">Puede volver</span>' : x.type === 'doubtful' ? '<span class="chip warn">Duda</span>' : isSusp(x) ? '<span class="chip bad">Sancionado</span>' : '<span class="chip bad">Lesionado</span>';
       const note = ab?.notes.find((n) => n.startsWith(x.name + ' ('));
-      rows.push(`<div class="inj"><b>${esc(x.name)}</b> ${chip}<div class="mut tiny">${esc(descEs(x.desc))}${ret ? ` · regreso aprox. ${ret.toLocaleDateString('es-PE', { day: 'numeric', month: 'short' })} (${days} días)` : ''}${note && note.includes('→') ? ` · <span class="acc">${esc(note.split('→')[1].trim())}</span>` : ''}</div></div>`);
+      rows.push(`<div class="inj"><b>${esc(x.name)}</b> ${chip}<div class="mut tiny">${esc(descEs(x.desc))}${when}${x.gp ? ` · ${x.gp} PJ` : ''}${note && note.includes('→') ? ` · <span class="acc">${esc(note.split('→')[1].trim())}</span>` : ''}</div></div>`);
     }
     // Sanciones probables a partir del historial de tarjetas (si Sofascore no las lista)
     for (const p of ath) {
@@ -2635,12 +2667,12 @@ function soccerBajasSection(ev, sum) {
       if (last.rc > 0 && since < 3) rows.push(`<div class="inj"><b>${esc(p.displayName)}</b> <span class="chip bad">Roja en su último partido</span><div class="mut tiny">${since ? `Su equipo ya jugó ${since} partido${since > 1 ? 's' : ''} desde entonces: puede haber cumplido la sanción` : 'Probable sanción'} (${new Date(last.date).toLocaleDateString('es-PE', { day: 'numeric', month: 'short' })} vs ${esc(last.opp)}).</div></div>`);
       else if (cs.total >= 4) rows.push(`<div class="inj"><b>${esc(p.displayName)}</b> <span class="chip warn">${cs.total} amarillas</span><div class="mut tiny">Cerca del ciclo de suspensión por acumulación (depende del reglamento de la liga).</div></div>`);
     }
-    const src = CFG.bajasData ? 'API-Football' : 'Sofascore';
-    const empty = miss === undefined ? 'Buscando bajas…' : miss === null ? `No se encontró el partido en ${src}.` : miss.msg ? miss.msg : miss.blocked ? 'La fuente de bajas no está disponible desde esta web.' : miss.none ? `${src} aún no publica la lista de este partido.` : miss.src ? 'Sin bajas reportadas.' : 'Plantilla completa: sin bajas.';
+    const src = CFG.bajasData ? 'la lista de bajas' : 'Sofascore';
+    const empty = miss === undefined ? 'Buscando bajas…' : miss === null ? `No se encontró el partido en ${src}.` : miss.msg ? miss.msg : miss.unk?.[side] ? 'Su liga no está en la lista de bajas (p. ej. Liga 1 de Perú): solo se ven sanciones por tarjetas y, 2 h antes, la alineación oficial.' : miss.blocked ? 'La fuente de bajas no está disponible desde esta web.' : miss.none ? `${src} aún no publica la lista de este partido.` : 'Sin lesionados ni sancionados reportados.';
     return `<div><div class="ihead"><b>${esc(abbr)}</b>${miss?.[side]?.length ? `<span class="mut tiny">${miss[side].length} baja${miss[side].length === 1 ? '' : 's'}</span>` : ''}</div>${rows.join('') || `<p class="mut tiny">${empty}</p>`}</div>`;
   };
   return `<div class="card"><div class="ihead"><h4>BAJAS, LESIONES Y SANCIONES</h4></div><div class="icols">${ord(ev, teamBlock('away'), teamBlock('home')).join('')}</div>
-    <p class="mut tiny">Bajas de ${CFG.bajasData ? 'API-Football' : 'Sofascore (fuente no oficial)'}, actualizadas ${CFG.bajasData ? 'varias veces al día' : 'cada 30 min'}${miss?.confirmed ? ' · alineaciones confirmadas' : ''}. El modelo resta a cada equipo según lo titular que es el jugador y sus goles y asistencias. Las sanciones por tarjetas también salen del historial de cada jugador.</p></div>`;
+    <p class="mut tiny">Bajas de ${CFG.bajasData ? 'Sportsgambler (lesiones, dudas y sanciones con fecha prevista de regreso)' : 'Sofascore (fuente no oficial)'}, actualizadas ${CFG.bajasData ? 'solas cada 3 h' + (miss?.at ? ' (última: ' + new Date(miss.at).toLocaleString('es-PE', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) + ')' : '') : 'cada 30 min'}${miss?.confirmed ? ' · alineaciones confirmadas' : ''}. El modelo resta a cada equipo según lo titular que es el jugador y sus goles y asistencias. Las sanciones por tarjetas también salen del historial de cada jugador.</p></div>`;
 }
 // ----- Boleto: seguimiento en vivo de apuestas de jugador -----
 // Estado del partido y la estadística actual del jugador desde el resumen en vivo de ESPN

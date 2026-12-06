@@ -732,3 +732,10 @@ table.stb{width:100%;border-collapse:collapse;font-size:14px;white-space:nowrap}
 .goalpop{display:inline-block;animation:gpPop .7s cubic-bezier(.2,1.6,.4,1) 3;color:var(--acc)}
 @keyframes gpPop{0%{transform:scale(1)}35%{transform:scale(1.45)}100%{transform:scale(1)}}
 @media (max-width:760px){.goaltoasts{left:12px;right:12px;top:66px}}
+/* Detalles: favorable en verde, negativo en rojo */
+.dcol li.good{color:var(--good);background:color-mix(in srgb,var(--good) 9%,transparent);border-radius:8px;margin:3px 0;padding-right:8px}
+.dcol li.bad{color:var(--bad);background:color-mix(in srgb,var(--bad) 9%,transparent);border-radius:8px;margin:3px 0;padding-right:8px}
+.dcol li.good:before,.dcol li.bad:before{left:6px}
+.dcol li.good,.dcol li.bad{padding-left:22px}
+.dtag{display:inline-block;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.03em;padding:1px 6px;border-radius:6px;margin-right:6px;border:1px solid currentColor;opacity:.9}
+.okt{color:var(--good);font-weight:700} .badt{color:var(--bad);font-weight:700}

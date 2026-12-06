@@ -11,8 +11,8 @@ const BASE = 'https://www.sportsgambler.com/injuries/football/';
 const PAGES = [
   'england-premier-league', 'spain-la-liga', 'italy-serie-a', 'germany-bundesliga', 'france-ligue-1',
   'brazil-serie-a', 'argentine-primera-division', 'uefa-champions-league', 'uefa-europa-league', 'uefa-europa-conference-league',
-  'conmebol-copa-libertadores', 'conmebol-copa-sudamericana', 'spain-copa-del-rey', 'germany-dfb-pokal', 'italy-coppa-italia',
-  'england-championship', 'spain-la-liga-2', 'italy-serie-b', 'germany-2-bundesliga', 'england-fa-cup', 'england-efl-cup',
+  'conmebol-copa-libertadores', 'conmebol-copa-sudamericana',
+  'england-championship', 'spain-la-liga-2', 'italy-serie-b', 'germany-2-bundesliga',
   'portugal-primeira-liga', 'netherlands-eredivisie', 'belgium-first-division-a', 'turkey-super-lig', 'scottish-premiership',
   'austria-bundesliga', 'switzerland-super-league', 'greece-super-league-1', 'denmark-superliga', 'norway-eliteserien',
   'sweden-allsvenskan', 'poland-ekstraklasa', 'mexico-liga-mx', 'usa-mls',
