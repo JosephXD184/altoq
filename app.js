@@ -1,5 +1,5 @@
 // ALTOQ · login con Google (Firebase), cuotas en tiempo real (The Odds API) y detector de valor (EV+).
-import { modelFor, pendingReason, summaryFor, logPrediction, preLogged, settleResults, registryStats, simQuarters, RACE_Q } from './model.js?v=43';
+import { modelFor, pendingReason, summaryFor, logPrediction, preLogged, settleResults, registryStats, simQuarters, RACE_Q } from './model.js?v=44';
 const CFG = window.RUSHTOP_CONFIG || {};
 const TZ = 'America/Lima';
 const $ = (s) => document.querySelector(s);
@@ -1794,7 +1794,7 @@ function playerAvg(path, id, stat) {
 function defTable(path) {
   const j = need('stand', path, `https://site.api.espn.com/apis/v2/sports/${path}/standings`);
   if (!j) return null;
-  const rows = [], pfRows = [];
+  const rows = [], pfRows = [], gps = [];
   for (const ch of j.children || []) for (const e of ch.standings?.entries || []) {
     const st = Object.fromEntries((e.stats || []).map((s) => [s.name, s.value]));
     const gp = st.gamesPlayed || (st.wins || 0) + (st.losses || 0) + (st.ties || 0); // la NFL no trae partidos jugados
@@ -1803,16 +1803,18 @@ function defTable(path) {
     const pf = st.avgPointsFor ?? (gp ? st.pointsFor / gp : null);
     if (pa != null) rows.push([String(e.team.id), pa]);
     if (pf != null) pfRows.push([String(e.team.id), pf]);
+    gps.push([String(e.team.id), gp || 0]);
   }
   rows.sort((a, b) => b[1] - a[1]); // 1.º = la que más puntos/goles permite (mejor para el "Más")
   const league = mean(rows.map((r) => r[1])), leaguePf = mean(pfRows.map((r) => r[1]));
-  return { rank: Object.fromEntries(rows.map(([id], i) => [id, i + 1])), pa: Object.fromEntries(rows), pf: Object.fromEntries(pfRows), league, leaguePf };
+  return { rank: Object.fromEntries(rows.map(([id], i) => [id, i + 1])), pa: Object.fromEntries(rows), pf: Object.fromEntries(pfRows), gp: Object.fromEntries(gps), league, leaguePf };
 }
 function defRanks(path) { return defTable(path)?.rank || null; }
 
 // Proyección para ESTE partido:
 //  base = 40 % últimos 5 + 35 % últimos 10 + 25 % temporada
-//  × rival: puntos que permite el rival frente a la media de la liga (efecto completo)
+//  × rival: puntos que permite el rival frente a la media de la liga, encogido hacia 1 según los partidos que lleva
+//    (con 12 partidos de fútbol la media de goles del rival todavía es casi todo ruido)
 //  × casa/fuera: su rendimiento como local o visitante frente a su media (efecto a la mitad, si hay ≥3 partidos)
 // Método de valor: los partidos contra rivales muy inferiores al de hoy pesan la mitad (inflan los números),
 // y el rival entra completo: producción × (lo que concede el rival / media real de la liga)
@@ -1825,9 +1827,11 @@ function projectPlayer(g, stat, oppId, isHome, dt) {
   const season = wmean(0), l5 = wmean(vals.length - 5), l10 = wmean(vals.length - 10);
   const base = 0.4 * l5 + 0.35 * l10 + 0.25 * season;
   let fOpp = 1, fHA = 1;
+  // fiabilidad de la media del rival: n / (n + K) · K = ruido de un partido² / dispersión real entre equipos²
+  const gpO = dt?.gp?.[String(oppId)] || 0, rel = gpO / (gpO + (g[0]?.soccer ? 16 : 9)), shrink = (r) => 1 + rel * (r - 1);
   // Atajadas: dependen de lo que ataca el rival. Faltas y offsides: sin ajuste por rival. Resto: de lo que concede el rival.
-  if (stat === 'SV') { if (dt?.pf?.[String(oppId)] && dt.leaguePf) fOpp = dt.pf[String(oppId)] / dt.leaguePf; }
-  else if (!['YC', 'FC', 'FS', 'OFF'].includes(stat) && dt && dt.pa[String(oppId)] && dt.league) fOpp = dt.pa[String(oppId)] / dt.league;
+  if (stat === 'SV') { if (dt?.pf?.[String(oppId)] && dt.leaguePf) fOpp = shrink(dt.pf[String(oppId)] / dt.leaguePf); }
+  else if (!['YC', 'FC', 'FS', 'OFF'].includes(stat) && dt && dt.pa[String(oppId)] && dt.league) fOpp = shrink(dt.pa[String(oppId)] / dt.league);
   const side = g.filter((x) => x.home === isHome).map((x) => STATS[stat].f(x));
   if (side.length >= 3 && season > 0) fHA = 1 + 0.5 * (mean(side) / season - 1);
   const proj = Math.max(0, base * fOpp * fHA);
@@ -1996,7 +2000,10 @@ function parseGlog(j, soccer, nfl) {
     else out.push({ ...base, min: +v.minutes || 0, points: +v.points || 0, reb: +v.totalRebounds || 0, ast: +v.assists || 0, tpm, tpa, fgm, fga, ftm, fta,
       stl: +v.steals || 0, blk: +v.blocks || 0, to: +v.turnovers || 0 });
   }
-  const g = out.filter((x) => (nfl ? true : soccer ? x.played : x.min > 0)).sort((a, b) => new Date(a.date) - new Date(b.date));
+  // Fútbol: ESPN no da minutos y lista también los partidos en el banquillo (todo en 0). Si el jugador tiene acciones en la
+  // mayoría de sus partidos es titular habitual: sus partidos en blanco son reales y cuentan; si no, se descartan
+  const regular = soccer && out.length && out.filter((x) => x.played).length >= out.length * 0.6;
+  const g = out.filter((x) => (nfl ? true : soccer ? x.played || regular : x.min > 0)).sort((a, b) => new Date(a.date) - new Date(b.date));
   g.forEach((x, i) => { const prev = g[i - 1]; x.rest = prev ? Math.max(0, Math.round((new Date(x.date) - new Date(prev.date)) / 864e5) - 1) : null; x.b2b = x.rest === 0; });
   return g;
 }
