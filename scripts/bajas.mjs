@@ -1,63 +1,72 @@
-// ALTOQ · bajas de fútbol desde API-Football (se ejecuta en GitHub Actions, la clave va en el secreto APIFOOTBALL_KEY)
-// Escribe out/<fecha>.json → { date, fixtures:[{id,ts,lg,home,away,hid,aid}], items:[{fx,tid,name,type,reason}], at }
-import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, unlinkSync } from 'node:fs';
+// ALTOQ · bajas de fútbol (lesiones y sanciones) desde Transfermarkt. Se ejecuta en GitHub Actions; no necesita clave.
+// Antes se usaba API-Football, pero la cuenta gratis quedó suspendida (dic. 2026).
+// Escribe <out>/tm.json → { at, teams:[{ id, name, items:[{ n, pos, t:'inj'|'susp', d, from, to }] }] }
+import { mkdirSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
 
-const API = 'https://v3.football.api-sports.io';
-const KEY = process.env.APIFOOTBALL_KEY;
 const OUT = process.argv[2] || 'out';
-// Ligas de ALTOQ (ids de API-Football): Premier, LaLiga, Serie A, Bundesliga, Ligue 1, Brasileirão, Argentina, Perú, Champions, Europa, Conference, Libertadores, Copa del Rey, Pokal, Coppa Italia
-const LEAGUES = new Set([39, 140, 135, 78, 61, 71, 128, 281, 2, 3, 848, 13, 143, 81, 137]);
-if (!KEY) { console.error('Falta el secreto APIFOOTBALL_KEY'); process.exit(1); }
+const BASE = 'https://www.transfermarkt.es';
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
+// Ligas y torneos de ALTOQ (códigos de Transfermarkt)
+const LEAGUES = ['ES1', 'GB1', 'IT1', 'L1', 'FR1', 'BRA1', 'AR1N', 'TDeA'].map((c) => `/x/startseite/wettbewerb/${c}`);
+const CUPS = ['CL', 'EL', 'UCOL', 'CLI'].map((c) => `/x/teilnehmer/pokalwettbewerb/${c}`);
 mkdirSync(OUT, { recursive: true });
 
-let remaining = Infinity;
-async function api(path) {
-  if (remaining < 6) throw new Error('budget');
-  const r = await fetch(API + path, { headers: { 'x-apisports-key': KEY } });
-  const rh = r.headers.get('x-ratelimit-requests-remaining'); if (rh != null && Number.isFinite(+rh)) remaining = +rh;
-  const j = await r.json().catch(() => null);
-  const errs = j?.errors && (Array.isArray(j.errors) ? j.errors : Object.values(j.errors));
-  if (!r.ok || errs?.length) throw new Error('api:' + (errs?.join(' ') || r.status));
-  return j.response || [];
-}
-
-async function day(date) {
-  const fixtures = (await api(`/fixtures?date=${date}`)).filter((f) => LEAGUES.has(f.league?.id)).map((f) => ({
-    id: f.fixture.id, ts: f.fixture.timestamp, lg: f.league.id,
-    home: f.teams.home.name, away: f.teams.away.name, hid: f.teams.home.id, aid: f.teams.away.id,
-  }));
-  let raw = [];
-  if (fixtures.length) {
-    try { raw = await api(`/injuries?date=${date}`); }
-    catch (e) {
-      if (e.message === 'budget') throw e;
-      for (let i = 0; i < fixtures.length; i += 20) raw.push(...(await api(`/injuries?ids=${fixtures.slice(i, i + 20).map((f) => f.id).join('-')}`)));
-    }
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let blocked = 0;
+async function get(path) {
+  for (let i = 0; i < 2; i++) {
+    const r = await fetch(BASE + path, { headers: { 'User-Agent': UA, 'Accept-Language': 'es-ES,es;q=0.9' } }).catch(() => null);
+    if (r?.ok) return r.text();
+    if (r && (r.status === 403 || r.status === 429)) blocked++;
+    await sleep(3000);
   }
-  const ids = new Set(fixtures.map((f) => f.id));
-  const items = raw.filter((x) => ids.has(x.fixture?.id)).map((x) => ({
-    fx: x.fixture.id, tid: x.team?.id, name: x.player?.name, type: x.player?.type, reason: x.player?.reason || '',
-  }));
-  return { date, fixtures, items, at: Date.now() };
+  return null;
 }
+const clean = (s) => String(s || '').replace(/<[^>]+>/g, ' ').replace(/&amp;/g, '&').replace(/&#039;|&apos;/g, "'").replace(/&quot;/g, '"').replace(/\s+/g, ' ').trim();
+const isoDate = (s) => { const m = String(s || '').match(/(\d{2})\/(\d{2})\/(\d{4})/); return m ? `${m[3]}-${m[2]}-${m[1]}` : null; };
 
-const iso = (d) => d.toISOString().slice(0, 10);
-const now = Date.now();
-// hoy y mañana, cada ~2 h (el plan gratis solo deja consultar de ayer a mañana)
-const plan = [0, 1].map((k) => ({ date: iso(new Date(now + k * 864e5)), maxAge: 100 * 60e3 }));
-for (const { date, maxAge } of plan) {
-  const f = `${OUT}/${date}.json`;
-  if (existsSync(f)) { try { const o = JSON.parse(readFileSync(f, 'utf8')); if (!o.error && now - o.at < maxAge) continue; } catch {} }
-  try {
-    const v = await day(date);
-    writeFileSync(f, JSON.stringify(v));
-    console.log(date, v.fixtures.length, 'partidos', v.items.length, 'bajas · quedan', remaining);
-  } catch (e) {
-    console.error(date, e.message);
-    if (e.message === 'budget') break;
-    if (!existsSync(f)) writeFileSync(f, JSON.stringify({ date, error: e.message, at: now }));
-    if (/key|token|suspend/i.test(e.message)) process.exitCode = 1; // clave mala: falla; límites del plan: solo se avisa
-  }
+// 1) equipos de cada liga y torneo
+const teams = new Map();
+for (const p of [...LEAGUES, ...CUPS]) {
+  const h = await get(p); await sleep(800);
+  if (!h) { console.error('sin lista', p); continue; }
+  for (const m of h.matchAll(/<a title="([^"]+)" href="\/[^"]*\/startseite\/verein\/(\d+)/g)) if (!teams.has(m[2])) teams.set(m[2], clean(m[1]));
 }
-// limpia días viejos
-for (const n of readdirSync(OUT)) if (/^\d{4}-\d{2}-\d{2}\.json$/.test(n) && n < iso(new Date(now - 2 * 864e5))) unlinkSync(`${OUT}/${n}`);
+console.log(teams.size, 'equipos');
+if (!teams.size) { console.error('Transfermarkt no respondió (¿bloqueo?)'); process.exit(1); }
+
+// 2) bajas de cada equipo: tabla "Sanciones y lesiones" (la segunda, "Amenazados de sanción", no cuenta)
+function parse(h) {
+  const start = h.indexOf('<table class="items">'); if (start < 0) return [];
+  const end = h.indexOf('content-box-headline', start); const t = h.slice(start, end > 0 ? end : undefined);
+  const out = []; let sec = 'Lesiones';
+  const parts = t.split(/(?=<tr class="(?:odd|even)">)|(?=<tr><td class="extrarow)/);
+  for (const r of parts) {
+    const ex = r.match(/^<tr><td class="extrarow[^>]*>([^<]*)/); if (ex) { sec = clean(ex[1]); continue; }
+    const name = r.match(/<a title="([^"]+)" href="\/[^"]*\/profil\/spieler\/\d+/); if (!name) continue;
+    const pos = r.match(/<\/tr>\s*<tr>\s*<td>([^<]+)<\/td>/);
+    const outer = r.slice(r.indexOf('</table>') + 8);
+    const tds = [...outer.matchAll(/<td[^>]*>([\s\S]*?)<\/td>/g)].map((x) => clean(x[1]));
+    // lesiones: edad, motivo, desde, hasta, partidos · sanciones: edad, motivo, desde, hasta/partidos
+    out.push({ n: clean(name[1]), pos: pos ? clean(pos[1]) : '', t: /sanci|sperr/i.test(sec) ? 'susp' : 'inj', d: tds[1] || '', from: isoDate(tds[2]), to: isoDate(tds[3]) });
+  }
+  return out;
+}
+const res = [];
+const ids = [...teams.keys()];
+for (let i = 0; i < ids.length; i += 2) {
+  const batch = ids.slice(i, i + 2);
+  const pages = await Promise.all(batch.map((id) => get(`/x/sperrenundverletzungen/verein/${id}`)));
+  batch.forEach((id, k) => { if (pages[k]) res.push({ id, name: teams.get(id), items: parse(pages[k]) }); });
+  await sleep(700);
+  if (blocked > 20) { console.error('Transfermarkt está bloqueando las peticiones'); break; }
+}
+const n = res.reduce((s, t) => s + t.items.length, 0);
+console.log(res.length, 'equipos leídos,', n, 'bajas');
+// si falla mucho, se conserva el archivo anterior
+const f = `${OUT}/tm.json`;
+if (res.length < teams.size * 0.6 && existsSync(f)) { console.error('Demasiados fallos: se conserva el archivo anterior'); process.exit(1); }
+const prev = existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : null;
+// equipos que esta vez fallaron: se quedan con lo de la vez anterior
+for (const t of prev?.teams || []) if (!res.some((x) => x.id === t.id)) res.push(t);
+writeFileSync(f, JSON.stringify({ at: Date.now(), teams: res }));
