@@ -1,8 +1,8 @@
-name: Bajas de futbol (Transfermarkt)
+name: Bajas de futbol (API-Football)
 
 on:
   schedule:
-    - cron: '23 */3 * * *'   # cada 3 horas (GitHub a veces la retrasa)
+    - cron: '17 */2 * * *'   # cada 2 horas
   workflow_dispatch:
 
 permissions:
@@ -15,7 +15,6 @@ concurrency:
 jobs:
   bajas:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -31,6 +30,8 @@ jobs:
           fi
           mkdir -p data/bajas
       - name: Pedir bajas
+        env:
+          APIFOOTBALL_KEY: ${{ secrets.APIFOOTBALL_KEY }}
         run: node scripts/bajas.mjs data/bajas
       - name: Guardar
         if: always()
