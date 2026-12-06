@@ -1,63 +1,80 @@
-// ALTOQ · bajas de fútbol desde API-Football (se ejecuta en GitHub Actions, la clave va en el secreto APIFOOTBALL_KEY)
-// Escribe out/<fecha>.json → { date, fixtures:[{id,ts,lg,home,away,hid,aid}], items:[{fx,tid,name,type,reason}], at }
-import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, unlinkSync } from 'node:fs';
+// ALTOQ · bajas de fútbol (lesionados, dudas y sancionados con fecha prevista de regreso)
+// Fuente: tablas públicas de sportsgambler.com/injuries/football/ (permitidas en su robots.txt). Sin clave.
+// Se ejecuta en GitHub Actions cada pocas horas y escribe <out>/injuries.json:
+// { at, src, leagues: { slug: actualizado }, teams: { "Arsenal": [{ name, pos, type, reason, ret, gp }] } }
+//   type: 'missing' (lesionado), 'doubtful' (duda), 'susp' (sancionado) · ret: 'AAAA-MM-DD' o null
+import { mkdirSync, writeFileSync, readdirSync, unlinkSync } from 'node:fs';
 
-const API = 'https://v3.football.api-sports.io';
-const KEY = process.env.APIFOOTBALL_KEY;
 const OUT = process.argv[2] || 'out';
-// Ligas de ALTOQ (ids de API-Football): Premier, LaLiga, Serie A, Bundesliga, Ligue 1, Brasileirão, Argentina, Perú, Champions, Europa, Conference, Libertadores, Copa del Rey, Pokal, Coppa Italia
-const LEAGUES = new Set([39, 140, 135, 78, 61, 71, 128, 281, 2, 3, 848, 13, 143, 81, 137]);
-if (!KEY) { console.error('Falta el secreto APIFOOTBALL_KEY'); process.exit(1); }
-mkdirSync(OUT, { recursive: true });
+const BASE = 'https://www.sportsgambler.com/injuries/football/';
+// Ligas y copas de ALTOQ y las de los rivales que llegan a Europa y Libertadores
+const PAGES = [
+  'england-premier-league', 'spain-la-liga', 'italy-serie-a', 'germany-bundesliga', 'france-ligue-1',
+  'brazil-serie-a', 'argentine-primera-division', 'uefa-champions-league', 'uefa-europa-league', 'uefa-europa-conference-league',
+  'conmebol-copa-libertadores', 'conmebol-copa-sudamericana', 'spain-copa-del-rey', 'germany-dfb-pokal', 'italy-coppa-italia',
+  'england-championship', 'spain-la-liga-2', 'italy-serie-b', 'germany-2-bundesliga', 'england-fa-cup', 'england-efl-cup',
+  'portugal-primeira-liga', 'netherlands-eredivisie', 'belgium-first-division-a', 'turkey-super-lig', 'scottish-premiership',
+  'austria-bundesliga', 'switzerland-super-league', 'greece-super-league-1', 'denmark-superliga', 'norway-eliteserien',
+  'sweden-allsvenskan', 'poland-ekstraklasa', 'mexico-liga-mx', 'usa-mls',
+];
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const txt = (s) => String(s || '').replace(/<[^>]*>/g, '').replace(/&amp;/g, '&').replace(/&#0?39;|&apos;/g, "'").replace(/&quot;/g, '"').replace(/\s+/g, ' ').trim();
+const span = (row, cls) => { const m = row.match(new RegExp(`<span class="${cls}[^"]*">([\\s\\S]*?)</span>`)); return m ? txt(m[1]) : ''; };
 
-let remaining = Infinity;
-async function api(path) {
-  if (remaining < 6) throw new Error('budget');
-  const r = await fetch(API + path, { headers: { 'x-apisports-key': KEY } });
-  const rh = r.headers.get('x-ratelimit-requests-remaining'); if (rh != null && Number.isFinite(+rh)) remaining = +rh;
-  const j = await r.json().catch(() => null);
-  const errs = j?.errors && (Array.isArray(j.errors) ? j.errors : Object.values(j.errors));
-  if (!r.ok || errs?.length) throw new Error('api:' + (errs?.join(' ') || r.status));
-  return j.response || [];
-}
-
-async function day(date) {
-  const fixtures = (await api(`/fixtures?date=${date}`)).filter((f) => LEAGUES.has(f.league?.id)).map((f) => ({
-    id: f.fixture.id, ts: f.fixture.timestamp, lg: f.league.id,
-    home: f.teams.home.name, away: f.teams.away.name, hid: f.teams.home.id, aid: f.teams.away.id,
-  }));
-  let raw = [];
-  if (fixtures.length) {
-    try { raw = await api(`/injuries?date=${date}`); }
-    catch (e) {
-      if (e.message === 'budget') throw e;
-      for (let i = 0; i < fixtures.length; i += 20) raw.push(...(await api(`/injuries?ids=${fixtures.slice(i, i + 20).map((f) => f.id).join('-')}`)));
+function parse(html) {
+  const teams = {};
+  // cada equipo: <h3 class="injuries-title" ...><a ...>Equipo</a></h3> y sus filas hasta el siguiente equipo
+  const parts = html.split(/<h3 class="injuries-title"/).slice(1);
+  for (const p of parts) {
+    const team = txt((p.match(/>([\s\S]*?)<\/h3>/) || [])[1]);
+    if (!team) continue;
+    const rows = p.split('<div class="inj-container">').slice(1);
+    const list = [];
+    for (const r of rows) {
+      const name = span(r, 'inj-player');
+      if (!name || name === 'Name') continue;
+      const cls = (r.match(/<span class="inj-type ([a-z-]*)"/) || [])[1] || '';
+      const reason = span(r, 'inj-info');
+      const type = /redcard|yellow|susp/.test(cls) || /card|suspen/i.test(reason) ? 'susp' : /question/.test(cls) ? 'doubtful' : 'missing';
+      const ret = (span(r, 'inj-return h-sm').match(/\d{4}-\d{2}-\d{2}/) || [])[0] || null;
+      const gp = +span(r, 'inj-game h-sm') || 0;
+      list.push({ name, pos: span(r, 'inj-position h-sm') || null, type, reason, ret, gp });
     }
+    teams[team] = list;
   }
-  const ids = new Set(fixtures.map((f) => f.id));
-  const items = raw.filter((x) => ids.has(x.fixture?.id)).map((x) => ({
-    fx: x.fixture.id, tid: x.team?.id, name: x.player?.name, type: x.player?.type, reason: x.player?.reason || '',
-  }));
-  return { date, fixtures, items, at: Date.now() };
+  const upd = txt((html.match(/Last Updated:([^<]*)/) || [])[1]);
+  return { teams, upd };
 }
 
-const iso = (d) => d.toISOString().slice(0, 10);
-const now = Date.now();
-// hoy y mañana, cada ~2 h (el plan gratis solo deja consultar de ayer a mañana)
-const plan = [0, 1].map((k) => ({ date: iso(new Date(now + k * 864e5)), maxAge: 100 * 60e3 }));
-for (const { date, maxAge } of plan) {
-  const f = `${OUT}/${date}.json`;
-  if (existsSync(f)) { try { const o = JSON.parse(readFileSync(f, 'utf8')); if (!o.error && now - o.at < maxAge) continue; } catch {} }
+const out = { at: Date.now(), src: 'sportsgambler', leagues: {}, teams: {} };
+let ok = 0;
+for (const slug of PAGES) {
   try {
-    const v = await day(date);
-    writeFileSync(f, JSON.stringify(v));
-    console.log(date, v.fixtures.length, 'partidos', v.items.length, 'bajas · quedan', remaining);
+    const r = await fetch(BASE + slug + '/', { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; altoq-bajas/1.0)', 'Accept-Language': 'en' } });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const { teams, upd } = parse(await r.text());
+    const n = Object.keys(teams).length;
+    if (!n) throw new Error('sin equipos (¿cambió la página?)');
+    out.leagues[slug] = upd || 'ok';
+    // un equipo sale en su liga y en las copas: se juntan sin repetir jugadores (gana el dato con fecha)
+    for (const [t, list] of Object.entries(teams)) {
+      const cur = (out.teams[t] ||= []);
+      for (const x of list) {
+        const i = cur.findIndex((y) => y.name === x.name);
+        if (i < 0) cur.push(x); else if (!cur[i].ret && x.ret) cur[i] = x;
+      }
+    }
+    ok++;
+    console.log(slug, n, 'equipos', upd);
   } catch (e) {
-    console.error(date, e.message);
-    if (e.message === 'budget') break;
-    if (!existsSync(f)) writeFileSync(f, JSON.stringify({ date, error: e.message, at: now }));
-    if (/key|token|suspend/i.test(e.message)) process.exitCode = 1; // clave mala: falla; límites del plan: solo se avisa
+    out.leagues[slug] = 'error: ' + e.message;
+    console.error(slug, e.message);
   }
+  await sleep(1500);
 }
-// limpia días viejos
-for (const n of readdirSync(OUT)) if (/^\d{4}-\d{2}-\d{2}\.json$/.test(n) && n < iso(new Date(now - 2 * 864e5))) unlinkSync(`${OUT}/${n}`);
+mkdirSync(OUT, { recursive: true });
+if (ok === 0) { console.error('Ninguna página respondió'); process.exit(1); }
+writeFileSync(`${OUT}/injuries.json`, JSON.stringify(out));
+console.log('Listo:', ok, '/', PAGES.length, 'páginas,', Object.keys(out.teams).length, 'equipos,', Object.values(out.teams).reduce((s, l) => s + l.length, 0), 'bajas');
+// los archivos por día del sistema anterior (API-Football) ya no se usan
+for (const n of readdirSync(OUT)) if (/^\d{4}-\d{2}-\d{2}\.json$/.test(n)) unlinkSync(`${OUT}/${n}`);

@@ -1,8 +1,8 @@
-name: Bajas de futbol (API-Football)
+name: Bajas de futbol
 
 on:
   schedule:
-    - cron: '17 */2 * * *'   # cada 2 horas
+    - cron: '23 */3 * * *'   # cada 3 horas
   workflow_dispatch:
 
 permissions:
@@ -29,9 +29,7 @@ jobs:
             git worktree add --detach data && (cd data && git checkout --orphan data && git rm -rf -q . || true)
           fi
           mkdir -p data/bajas
-      - name: Pedir bajas
-        env:
-          APIFOOTBALL_KEY: ${{ secrets.APIFOOTBALL_KEY }}
+      - name: Leer bajas (sportsgambler)
         run: node scripts/bajas.mjs data/bajas
       - name: Guardar
         if: always()
