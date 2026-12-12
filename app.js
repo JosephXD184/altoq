@@ -1,5 +1,5 @@
 // ALTOQ · login con Google (Firebase), cuotas en tiempo real (The Odds API) y detector de valor (EV+).
-import { modelFor, pendingReason, summaryFor, logPrediction, preLogged, settleResults, registryStats, simQuarters, RACE_Q } from './model.js?v=47';
+import { modelFor, pendingReason, summaryFor, logPrediction, preLogged, settleResults, registryStats, simQuarters, RACE_Q } from './model.js?v=48';
 const CFG = window.RUSHTOP_CONFIG || {};
 const TZ = 'America/Lima';
 const $ = (s) => document.querySelector(s);
@@ -876,6 +876,7 @@ function gameLegLive(it) {
     if (w) { state = 'post'; extra = `Pasó ${((w.id === String(H?.team?.id) ? H : A)?.team?.abbreviation) || ''} ${ADV_M[w.how]}`; } else if (state === 'post') { state = 'in'; extra = 'Falta la vuelta'; }
   } else if (Q_MK.includes(it.mk)) { const r = quarterLeg(it, sum, H, A, state); ok = r.ok; extra = r.extra; state = r.state; push = !!r.push; }
   else if (it.mk === 'h2h') ok = sel === 'draw' ? hs === as : sel === 'home' ? hs > as : as > hs;
+  else if (it.mk === 'dc') ok = sel === '1x' ? hs >= as : sel === 'x2' ? as >= hs : hs !== as;
   else if (it.mk === 'totals') { ok = ou(hs + as); push = hs + as === it.point; }
   else if (it.mk === 'spreads') { ok = sel === 'home' ? hs + it.point > as : as + it.point > hs; push = sel === 'home' ? hs + it.point === as : as + it.point === hs; }
   else if (it.mk === 'btts') ok = (hs > 0 && as > 0) === (sel === 'yes');
@@ -1489,6 +1490,7 @@ function ganadorSection(a, ai) {
     ${verdictBox(ev)}
     <div class="gcards n${order.length}">${cards}</div>
     <p class="mut tiny" style="margin:6px 2px 0">La probabilidad es siempre la del modelo (no se acerca a la cuota). “Casa sin margen” quita la comisión: 1/cuota normalizado. Diferencia = modelo − casa sin margen. Valor esperado = prob. modelo × cuota − 1. Una probabilidad baja sigue siendo baja aunque tenga valor.${isKO(ev) ? ' <b>Eliminación directa:</b> estas tres opciones valen solo por los 90 minutos (más el tiempo añadido), sin prórroga ni penales.' : ''}</p>
+    ${dcCard(ev)}
     ${advSection(ev)}
     ${isGuest() ? '' : whyBox(a) + modelBox(a)}`;
 }
@@ -2957,7 +2959,7 @@ function gameMarketsCard(a) {
   const ev = a.ev, pr = ev.pred;
   const items = gameMarketList(a).filter((x) => !x.decided);
   const cands = items.filter((x) => x.p != null && x.p >= 0.5 && 1 / x.p >= 1.4);
-  const star = cands.sort((x, y) => y.p - x.p)[0];
+  const star = cands.filter((x) => !x.spec.includes('~dc~')).sort((x, y) => y.p - x.p)[0];
   const rows = items.map((x) => {
     const added = getSlip().some((s) => s.id === x.id);
     return `<div class="gmrow ${x === star ? 'star1' : ''}"><div><span class="mut tiny">${esc(x.market)}</span><b>${x === star ? '★ ' : ''}${esc(x.label)}</b></div>
@@ -3066,6 +3068,7 @@ function gameProb(ev, mk, sel, point, sname, team) {
   if (mk === 'adv') return advProb(ev, sel);
   if (mk === 'advm') return advDist(ev)?.[sel]?.[sname] ?? null;
   if (mk === 'h2h') return sel === 'home' ? pr.pHome : sel === 'away' ? pr.pAway : pr.pDraw;
+  if (mk === 'dc') return pr.pDraw == null ? null : sel === '1x' ? pr.pHome + pr.pDraw : sel === 'x2' ? pr.pAway + pr.pDraw : pr.pHome + pr.pAway;
   if (isSoccerEv(ev)) {
     const dist = pr.dist;
     if (mk === 'spreads' && dist) return evalLine(dist, (h, a, l) => (sel === 'home' ? h - a : a - h) + l, point).p;
@@ -3110,10 +3113,33 @@ function bookPrice(ev, mk, sel, point) {
   if (mk === 'totals' && point === L.total) return sel === 'over' ? L.overPrice : L.underPrice;
   return null;
 }
+// ---------- Doble oportunidad: 1X (local o empate), 1o2 (gana cualquiera), X2 (visita o empate); 1 = local ----------
+const DC_SEL = ['1x', '12', 'x2'];
+const DC_NAME = { '1x': '1X', 12: '1o2', x2: 'X2' };
+const dcLabel = (ev, s) => `${DC_NAME[s]} · ${s === '1x' ? `gana ${ev.home_abbr} o empate` : s === 'x2' ? `gana ${ev.away_abbr} o empate` : 'gana cualquiera (sin empate)'}`;
+// Cuota equivalente repartiendo la apuesta entre las dos opciones del 1X2 de la casa (no es la cuota de doble oportunidad publicada)
+function dcEquiv(ev, s) {
+  const L = ev.lines || {}, [a, b] = s === '1x' ? [L.mlHome, L.mlDraw] : s === 'x2' ? [L.mlAway, L.mlDraw] : [L.mlHome, L.mlAway];
+  return a > 1 && b > 1 ? 1 / (1 / a + 1 / b) : null;
+}
+function dcCard(ev) {
+  if (!isSoccerEv(ev) || ev.pred?.pDraw == null) return '';
+  const cards = DC_SEL.map((s) => {
+    const x = gItem(ev, 'dc', s), eq = dcEquiv(ev, s), added = inSlipSpec(x.spec), [code, txt] = x.label.split(' · ');
+    return `<div class="card dcc"><div class="dch"><b>${code}</b><span class="mut tiny">${esc(txt)}</span></div>
+      ${x.decided ? `<b class="${x.decided === 'won' ? 'good' : 'bad'}">${x.decided === 'won' ? 'Prácticamente cumplida' : 'Prácticamente perdida'}</b>`
+    : `<b class="dcp ${rateCls(x.p)}">${pctEs(x.p)}</b><div class="tiny mut">Cuota justa <b>${fmtOdd(1 / x.p)}</b></div><div class="tiny mut">${eq ? `Equivale en la casa <b>${fmtOdd(eq)}</b>` : 'Sin cuota de la casa'}</div>
+      <button class="add ${added ? 'in' : ''}" data-gadd="${esc(x.spec)}">${added ? '✓ Boleto' : '+ Boleto'}</button>`}</div>`;
+  }).join('');
+  return `<div class="sec"><h4>DOBLE OPORTUNIDAD${isKO(ev) ? ' · 90 MINUTOS' : ''}</h4><span class="mut tiny">cubre dos de los tres resultados</span></div>
+    <div class="dcg">${cards}</div>
+    <p class="mut tiny" style="margin:6px 2px 0">1 = ${esc(ev.home_abbr)} (local), X = empate, 2 = ${esc(ev.away_abbr)} (visita). “Equivale en la casa” se calcula con sus cuotas de 1, X y 2; la de doble oportunidad que publique puede variar. Hay valor solo si te pagan más que la cuota justa.</p>`;
+}
 function legLabel(ev, mk, sel, point, sname, team) {
   const soc = isSoccerEv(ev), ab = (s) => (s === 'home' ? ev.home_abbr : ev.away_abbr), tm = (s) => (s === 'home' ? ev.home_team : s === 'away' ? ev.away_team : 'Empate');
   const ou = sel === 'over' ? 'Más' : 'Menos';
   if (mk === 'h2h') return tm(sel);
+  if (mk === 'dc') return dcLabel(ev, sel);
   if (mk === 'adv') return `${isTitle(ev) ? 'Campeón' : 'Clasifica'}: ${tm(sel)}`;
   if (mk === 'advm') return `${tm(sel)} ${isTitle(ev) ? 'campeón' : 'clasifica'} ${ADV_M[sname]}`;
   if (mk === 'q1x2') return `${Q_LAB[sname]}: ${sel === 'draw' ? 'empate' : 'gana ' + ab(sel)}`;
@@ -3129,8 +3155,8 @@ function legLabel(ev, mk, sel, point, sname, team) {
   if (mk === 'stat') return `${ou} de ${fmtL(point)} ${TSTAT[sname].short}${team !== 'all' ? ' de ' + ab(team) : ' (total)'}`;
   return '';
 }
-const MK_NAME = { h2h: 'Ganador', spreads: 'Hándicap', totals: 'Total', btts: 'Ambos marcan', ht1x2: '1.er tiempo', httotals: 'Goles 1.er tiempo', teamtotals: 'Goles de un equipo', htteam: 'Goles de un equipo 1.er tiempo', stat: 'Estadísticas', q1x2: 'Ganador del cuarto', qtot: 'Puntos del cuarto', race: 'Carrera a X puntos', adv: 'Clasifica (con prórroga y penales)', advm: 'Método de clasificación' };
-const mkName = (ev, mk) => (mk === 'h2h' && isKO(ev) ? 'Ganador (90 min)' : mk === 'teamtotals' && !isSoccerEv(ev) ? 'Puntos de un equipo' : MK_NAME[mk]);
+const MK_NAME = { h2h: 'Ganador', dc: 'Doble oportunidad', spreads: 'Hándicap', totals: 'Total', btts: 'Ambos marcan', ht1x2: '1.er tiempo', httotals: 'Goles 1.er tiempo', teamtotals: 'Goles de un equipo', htteam: 'Goles de un equipo 1.er tiempo', stat: 'Estadísticas', q1x2: 'Ganador del cuarto', qtot: 'Puntos del cuarto', race: 'Carrera a X puntos', adv: 'Clasifica (con prórroga y penales)', advm: 'Método de clasificación' };
+const mkName = (ev, mk) => ((mk === 'h2h' || mk === 'dc') && isKO(ev) ? MK_NAME[mk] + ' (90 min)' : mk === 'teamtotals' && !isSoccerEv(ev) ? 'Puntos de un equipo' : MK_NAME[mk]);
 const gSpec = (ev, mk, sel, point = '', sname = '', team = '') => [ev.id, mk, sel, point, sname, team].join('~');
 const gId = (spec) => 'g|' + spec;
 function specParts(spec) {
@@ -3167,6 +3193,7 @@ function gameMarketList(a) {
   const [s1, s2] = ord(ev, 'away', 'home');
   it.push(gItem(ev, 'h2h', s1)); if (isSoccerEv(ev)) it.push(gItem(ev, 'h2h', 'draw')); it.push(gItem(ev, 'h2h', s2));
   if (isSoccerEv(ev)) {
+    it.push(...DC_SEL.map((s) => gItem(ev, 'dc', s)));
     const sp = L.spreadHome ?? pr.ah?.line ?? -0.5;
     it.push(gItem(ev, 'spreads', 'home', sp), gItem(ev, 'spreads', 'away', -sp));
     const t = L.total ?? 2.5;
@@ -3867,6 +3894,7 @@ document.addEventListener('click', (e) => {
   if (t.dataset.tab) {
     S.tab = t.dataset.tab;
     document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b === t));
+    if (S.detail || S.team) { location.hash = ''; return; } // sale del partido o del equipo: route() pinta la pestaña
     window.scrollTo(0, 0); return render();
   }
   if (t.dataset.add) {

@@ -739,3 +739,11 @@ table.stb{width:100%;border-collapse:collapse;font-size:14px;white-space:nowrap}
 .dcol li.good,.dcol li.bad{padding-left:22px}
 .dtag{display:inline-block;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.03em;padding:1px 6px;border-radius:6px;margin-right:6px;border:1px solid currentColor;opacity:.9}
 .okt{color:var(--good);font-weight:700} .badt{color:var(--bad);font-weight:700}
+/* Doble oportunidad */
+.dcg{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.dcc{display:flex;flex-direction:column;gap:6px;margin:0}
+.dch{display:flex;flex-direction:column}.dch b{font-size:18px}
+.dcp{font-size:22px}.dcc .add{margin-top:auto}
+@media(max-width:600px){.dcg{gap:6px}.dcc{padding:10px 8px}}
+/* Invitado en móvil: que la cabecera quepa y no corte la barra de abajo */
+@media(max-width:430px){.top-r{gap:4px}.top-r .acc-btn{padding:7px 9px;font-size:12px}.top-r .seg button{padding:6px 7px;font-size:12px}.top .brand:not(.big) img{height:24px}.top-in{padding:10px 12px;gap:8px}}
